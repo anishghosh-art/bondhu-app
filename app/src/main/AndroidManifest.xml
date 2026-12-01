@@ -3,15 +3,17 @@
 
     <!--
         Permissions (kept to the minimum):
-        - INTERNET: download models and check/download app updates. Nothing else is ever sent.
-        - ACCESS_NETWORK_STATE: to warn before using mobile data.
-        - REQUEST_INSTALL_PACKAGES: so the app can ask Android to install its own update
-          (Android always asks the user to confirm).
-        No RECORD_AUDIO: we only ask Android "is speech available?", we never listen.
+        - INTERNET: talk to the user's own Yantra server, download models (Diagnostics), check updates.
+        - ACCESS_NETWORK_STATE: warn before using mobile data; WorkManager "only when online".
+        - REQUEST_INSTALL_PACKAGES: in-app self-update (Android always asks the user to confirm).
+        - RECORD_AUDIO: the mic button in Chat. Asked at runtime, only when the mic is tapped.
+        UPI Sync uses Notification access, which is not a manifest permission: the user grants it by hand
+        in Android settings, and the listener component below is DISABLED until the in-app toggle is ON.
     -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- On Android 11+ an app can only "see" other apps if it says so here. -->
     <queries>
@@ -24,25 +26,45 @@
     </queries>
 
     <application
+        android:name=".BondhuApp"
         android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.BondhuBench">
+        android:usesCleartextTraffic="false"
+        android:theme="@style/Theme.BonDhu">
 
-        <!-- Needed by the LiteRT-LM GPU backend (experimental). required=false = optional. -->
+        <!-- Needed by the LiteRT-LM GPU backend (Diagnostics, experimental). required=false = optional. -->
         <uses-native-library android:name="libvndksupport.so" android:required="false" />
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
 
-        <!-- Android calls this after an install attempt (see InstallResultReceiver.kt). -->
+        <!-- Android calls this after an install attempt (see update/InstallResultReceiver.kt). -->
         <receiver
-            android:name=".InstallResultReceiver"
+            android:name=".update.InstallResultReceiver"
             android:exported="false" />
+
+        <!--
+            UPI Sync. exported=true is required by Android for notification listeners, but only the system
+            can bind it (BIND_NOTIFICATION_LISTENER_SERVICE). enabled=false: OFF until the user opts in.
+        -->
+        <service
+            android:name=".upi.UpiNotificationListener"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/upi_listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:theme="@style/Theme.BondhuBench">
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BonDhu">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -20,17 +20,21 @@ val hasPermanentKey: Boolean =
         keystorePassword.isNotBlank() && keyAliasName.isNotBlank() && keyPasswordValue.isNotBlank()
 
 android {
-    namespace = "in.bynq.bondhu.bench"
+    // The bench code still lives in the package in.bynq.bondhu.bench (Diagnostics tab).
+    namespace = "in.bynq.bondhu"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "in.bynq.bondhu.bench"
+        applicationId = "in.bynq.bondhu"
         minSdk = 29
         targetSdk = 35
         // versionCode must grow with every build, or Android refuses to update the app.
         // CI sets GITHUB_RUN_NUMBER automatically; on a laptop it is 1.
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "0.2.0"
+        versionName = "0.3.0"
+        // Real phones are 64-bit ARM. Dropping the x86_64 emulator copy of the LiteRT-LM native library
+        // saves ~25 MB per download.
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     signingConfigs {
@@ -50,8 +54,10 @@ android {
             if (hasPermanentKey) signingConfig = signingConfigs.getByName("bondhu")
         }
         release {
-            // No code shrinking for now (keeps things simple for a beginner).
+            // No R8 shrinking yet: LiteRT-LM (Diagnostics) uses JNI/reflection and has not been
+            // tested shrunk on a real phone. Keep rules are prepared in proguard-rules.pro.
             isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (hasPermanentKey) signingConfig = signingConfigs.getByName("bondhu")
         }
     }
@@ -59,6 +65,18 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    lint {
+        // arm64-only on purpose (see abiFilters); ChromeOS/emulators are not a target.
+        disable += "ChromeOsAbiSupport"
+    }
+    testOptions {
+        // Plain JVM unit tests (no device). android.* calls in tests would be a bug, so keep the default
+        // (throw) instead of silently returning defaults.
+        unitTests.isReturnDefaultValues = false
+    }
+    packaging {
+        resources.excludes += setOf("META-INF/LICENSE.md", "META-INF/LICENSE-notice.md")
     }
     buildFeatures {
         compose = true
@@ -93,5 +111,19 @@ dependencies {
     //  - the Qwen3 model card reports that 0.18.0 and newer break the "thinking" model file.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
 
+    // Networking: OkHttp gives us per-request timeouts, cancellable calls and streaming for SSE.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Encrypted storage for server URLs and tokens (Android Keystore backed).
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    // Background retry queue for UPI events.
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+    implementation("androidx.compose.material:material-icons-core")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    // Real org.json for JVM tests (the Android one is only a stub there).
+    testImplementation("org.json:json:20240303")
 }

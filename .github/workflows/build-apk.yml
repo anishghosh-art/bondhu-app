@@ -1,0 +1,129 @@
+name: Build BonDhu APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Never let two builds publish the release at the same time.
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The Gradle build reads these. They come from GitHub Secrets (Settings > Secrets and variables > Actions).
+  # If a secret is missing the value is empty and the build falls back to the debug key (and never publishes).
+  BONDHU_KEYSTORE_PASSWORD: ${{ secrets.BONDHU_KEYSTORE_PASSWORD }}
+  BONDHU_KEY_ALIAS: ${{ secrets.BONDHU_KEY_ALIAS }}
+  BONDHU_KEY_PASSWORD: ${{ secrets.BONDHU_KEY_PASSWORD }}
+  # Public fingerprint of the permanent release certificate (NOT a secret). Publishing is refused if the
+  # APK is signed with anything else, so a wrong/rotated key can never break in-app updates silently.
+  EXPECTED_CERT_SHA256: "307cec58d0fc3707d03fe7e64a84478f30fce7e2a378fa4ed05ae8b4e9a411ef"
+  RELEASE_TAG: bondhu-latest
+  APK_NAME: bondhu.apk
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Public-repo secret leak scan
+        run: bash scripts/secret-scan.sh
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      # The permanent signing key lives only in GitHub Secrets (base64 text). Decode it to a temp file.
+      - name: Prepare signing key (if the secret exists)
+        env:
+          KEYSTORE_B64: ${{ secrets.BONDHU_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$BONDHU_KEYSTORE_PASSWORD" ] && [ -n "$BONDHU_KEY_ALIAS" ] && [ -n "$BONDHU_KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/bondhu.jks"
+            echo "BONDHU_KEYSTORE_PATH=$RUNNER_TEMP/bondhu.jks" >> "$GITHUB_ENV"
+            echo "::notice title=Signing key::Permanent signing key present (all 4 secrets set)"
+          else
+            echo "::warning title=Signing key::Permanent signing key NOT configured: debug key only, release will not be published"
+          fi
+
+      - name: Unit tests + debug build
+        run: |
+          chmod +x ./gradlew
+          ./gradlew testDebugUnitTest assembleDebug --stacktrace
+
+      - name: Test summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          t = f = e = s = 0
+          for p in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
+              r = ET.parse(p).getroot()
+              t += int(r.get("tests", 0)); f += int(r.get("failures", 0)); e += int(r.get("errors", 0)); s += int(r.get("skipped", 0))
+          print(f"::notice title=Unit tests::{t} tests, {t - f - e - s} passed, {f} failed, {e} errors, {s} skipped")
+          PY
+
+      - name: Signed release build (only with the permanent key)
+        if: env.BONDHU_KEYSTORE_PATH != ''
+        run: ./gradlew assembleRelease --stacktrace
+
+      # Pick the APK, print its signing certificate (public info), write latest.json for the in-app updater.
+      - name: Prepare release files (APK, checksum, latest.json)
+        run: |
+          if [ -n "${BONDHU_KEYSTORE_PATH:-}" ]; then
+            APK=app/build/outputs/apk/release/app-release.apk
+          else
+            APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+          fi
+          cp "$APK" "$APK_NAME"
+
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose "$APK_NAME" | head -n 8
+          CERT=$("$APKSIGNER" verify --print-certs "$APK_NAME" | grep -m1 -i "certificate SHA-256 digest" | awk '{print $NF}')
+          echo "CERT_SHA256=$CERT" >> "$GITHUB_ENV"
+          echo "::notice title=Signing cert SHA-256::$CERT"
+
+          SHA=$(sha256sum "$APK_NAME" | cut -d' ' -f1)
+          VERSION_NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          echo "::notice title=APK::$APK_NAME v$VERSION_NAME build ${{ github.run_number }} sha256 $SHA"
+          jq -n \
+            --argjson versionCode "${{ github.run_number }}" \
+            --arg versionName "$VERSION_NAME" \
+            --arg apkName "$APK_NAME" \
+            --arg sha256 "$SHA" \
+            --arg certSha256 "$CERT" \
+            '{versionCode: $versionCode, versionName: $versionName, apkName: $apkName, sha256: $sha256, certSha256: $certSha256}' > latest.json
+          cat latest.json
+
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true # artifact quota can be full; the GitHub Release is the reliable copy
+        with:
+          name: bondhu-apk
+          path: bondhu.apk
+          if-no-files-found: warn
+
+      # Only main, only with the permanent key, only if the certificate is the expected one.
+      - name: Publish APK and latest.json to release 'bondhu-latest'
+        if: github.ref == 'refs/heads/main' && env.BONDHU_KEYSTORE_PATH != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error title=Wrong signing key::APK cert $CERT_SHA256 is not the permanent BonDhu cert. Not publishing."
+            exit 1
+          fi
+          VERSION_NAME=$(jq -r .versionName latest.json)
+          gh release delete "$RELEASE_TAG" --yes --cleanup-tag || true
+          gh release create "$RELEASE_TAG" "$APK_NAME" latest.json --target "${{ github.sha }}" \
+            --title "BonDhu v$VERSION_NAME (build ${{ github.run_number }})" \
+            --notes "Signed release APK built from commit ${{ github.sha }} (build ${{ github.run_number }}). Signing cert SHA-256: $CERT_SHA256"
+          echo "::notice title=Published::https://github.com/${{ github.repository }}/releases/download/$RELEASE_TAG/$APK_NAME"

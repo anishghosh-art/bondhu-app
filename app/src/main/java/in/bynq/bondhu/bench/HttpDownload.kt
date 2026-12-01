@@ -1,5 +1,6 @@
 package `in`.bynq.bondhu.bench
 
+import `in`.bynq.bondhu.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -44,7 +45,7 @@ object HttpDownload {
             conn.requestMethod = method
             // "identity" = please do not compress, so Content-Length matches the real file size.
             conn.setRequestProperty("Accept-Encoding", "identity")
-            conn.setRequestProperty("User-Agent", "BondhuBench/${BuildConfig.VERSION_NAME}")
+            conn.setRequestProperty("User-Agent", "BonDhu/${BuildConfig.VERSION_NAME}")
             for ((k, v) in extraHeaders) conn.setRequestProperty(k, v)
             if (rangeFrom > 0) conn.setRequestProperty("Range", "bytes=$rangeFrom-")
 

@@ -15,8 +15,12 @@ Format: decided (D), open (O), unverified (U). Update this file when something c
 - D11. Licence: AGPL-3.0 for this app repo. Paid server code (credits, call answering) lives in a separate private repo.
 - D12. Runtime: LiteRT-LM Kotlin API (`com.google.ai.edge.litertlm:litertlm-android`, documented as stable for Android). Models are `.litertlm` files from `litert-community` on Hugging Face. Verified 2026-11-19 from official docs and the HF API.
 - D13. LiteRT-LM is pinned to 0.16.1 (exists on Google Maven). Reasons: the Qwen3 model card reports that 0.18.0+ breaks the thinking model file (0.17.1 worked), and 0.17+ needs a Kotlin 2.4 compiler. 0.16.1 needs Kotlin 2.2+, so the project uses Kotlin 2.2.21. Re-check before upgrading.
-- D14. Updates: CI publishes `bondhu-bench-debug.apk` + `latest.json` to the pre-release `bench-latest`; the app compares versionCode (= CI run number), verifies SHA-256 and installs via PackageInstaller. All builds are signed with one permanent key from GitHub Secrets.
-- D10. Android build verification happens in CI only (no SDK in the Claude workspace).
+- D14. Updates: CI publishes the signed release `bondhu.apk` + `latest.json` to the release `bondhu-latest` (from `main` only, only with the permanent key, only if the cert matches the pinned SHA-256); the app compares versionCode (= CI run number), verifies SHA-256 and installs via PackageInstaller. (Before v0.3.0: `bench-latest`.)
+- D15. v0.3.0 package is `in.bynq.bondhu` (was `in.bynq.bondhu.bench`); users uninstall Bench once.
+- D16. Yantra connection: Primary (Tailscale) first with 2.5 s connect timeout; fail over to Backup (Cloudflare + Access service token) on IO/timeout/5xx; Backup cached 60 s; CF headers only on Backup; no redirects followed; 401/403 never fail over. All URLs/tokens user-entered, EncryptedSharedPreferences only.
+- D17. UPI sync is opt-in (listener component disabled until the toggle is ON); local SQLite outbox + WorkManager exponential backoff; 201 and 200 both = synced.
+- D18. Release builds are not R8-shrunk yet (LiteRT-LM JNI untested shrunk); APK is arm64-v8a only.
+- D10. Android build verification happens in CI (a local SDK can also be installed in the Claude workspace for tests).
 
 ## Open
 - O1. Which small models and which runtime (see "Unverified").

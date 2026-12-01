@@ -1,82 +1,72 @@
-# Bondhu Bench (বন্ধু বেঞ্চ)
+# BonDhu (বন্ধু) — v0.3.0
 
-A small Android app that checks how good a phone is for the future **Bondhu** app: a quick phone test, an on-device language model benchmark (Bengali/Hindi), and in-app updates. It makes a report you can share as text.
+Android companion for the owner's private **Yantra** agent server: voice/text chat with the agents, Policy HOLD approvals, a live ops monitor, and an opt-in UPI ledger sync. The earlier **Bondhu Bench** tools (phone test, on-device model bench) are kept under the **Diagnostics** tab.
 
-License: AGPL-3.0, see the LICENSE file.
+License: AGPL-3.0, see the LICENSE file. Package: `in.bynq.bondhu`.
 
-## The three tabs (version 0.2.0)
+> **Public repo rule:** no server URLs, domains, e-mails, tokens or keys are in this code. Every address and credential is typed by the user in **Settings** and stored only on the phone in EncryptedSharedPreferences. `scripts/secret-scan.sh` runs in CI and fails the build if anything personal slips in.
 
-### Test
-The original quick test (about 10 seconds). Tap **Run test**, then **Share report** or **Copy**.
-- **Device**: brand, model, Android version, chip (SoC), CPU cores, RAM, free storage, battery level and temperature, heat status.
-- **Brand warning flag**: some brands (Xiaomi, Oppo, vivo, realme, OnePlus, Samsung, Huawei, Honor, Infinix, Tecno, Itel) close apps in the background very aggressively.
-- **Speech**: is speech recognition available? Is a voice installed for Bengali, Hindi and Indian English?
-- **CPU speed**: a simple 2 second maths test, with battery temperature before and after.
-- **Model bench**: results saved from the Models tab (including the model replies) are added to the report.
-- **Failure log**: if something fails, a short event is saved on the phone and added to the report.
+## Tabs
 
-### Models
-1. Pick a model and tap **Download**. The real size is read from the server. The app checks free space first, warns you before using mobile data, can resume after a break, and checks the final size. **Cancel download** keeps the partial file so you can continue later. Keep the app open while downloading.
-2. Tap **Run bench** on a downloaded model. It loads the model, asks 9 fixed questions (3 Bengali, 3 Hindi, 2 English, 1 "answer only with JSON") and measures: load time, time to first token, speed (tokens per second), memory, battery temperature and heat status, before and after. The screen stays on during the bench.
-3. Default is CPU. The **GPU switch is experimental** and may fail or crash the app.
-4. If the model file is bigger than 90% of the free RAM you get a warning and must tap "Continue anyway".
-5. **Show replies** lets you read what the model wrote, to judge Bengali and Hindi quality. **Share** sends the result as text.
+### Chat
+Agent chips **Sutra** (`default`), **Bondhu**, **Kriti**, **Bodhi**, each with its own saved session (**New Chat** resets it). Type, or tap 🎤 (Android speech recognizer, `bn-IN` / `en-IN` / `hi-IN`). Replies stream from `POST /api/v1/chat/stream` (status → message → done) and are read aloud with Android Text-to-Speech in the chosen language (**Stop** / **Replay**). Chat text stays in memory only.
 
-Models are big (about 0.3 GB to 2.6 GB). Use WiFi if you can.
+### Ops
+Live strip from `/api/v1/ops/stream` (RAM, CPU, VRAM, Premiere, queue, pending holds) while the tab is open. Pending Policy HOLD cards with **Approve** / **Reject**. After Approve, the one-time token is shown once in a screenshot-blocked dialog with a single sensitive copy; it is never logged or saved and is dropped when the dialog closes.
+
+### UPI
+Ledger card from `/api/v1/upi/summary` (today and month in/out, recent events), number of events still waiting on the phone, **Sync now**.
+
+### Settings (Yantra Settings)
+- **Primary URL** (private Tailscale HTTPS), **Backup URL** (Cloudflare tunnel HTTPS), **YANTRA_UI_TOKEN**, **CF-Access-Client-Id/Secret** (sent only to the Backup URL). https only.
+- **Test Connection** checks both roads (`/health` + authenticated `/api/v1/holds`) and shows *Tailscale OK*, *Cloudflare OK*, *Auth Error* or *Unreachable*.
+- **UPI Sync** switch (OFF by default) and the **Android 13+ sideload setup** card (App info → ⋮ → *Allow restricted settings*, then Notification access).
 
 ### Update
-Shows the installed version. **Check for update** reads the public GitHub release `bench-latest`. If a newer build exists, **Download and install** downloads it, checks its SHA-256, and opens Android's installer. Android always asks you to confirm; that is normal. The first time, Android may send you to a settings page to allow "Install unknown apps" for this app.
+Checks the GitHub Release `bondhu-latest`, downloads the APK, verifies its SHA-256 against `latest.json`, shows progress, and hands it to Android's installer (Android always asks to confirm).
 
-## Install and update
+### Diagnostics
+The old Bondhu Bench: **Phone test** and **Models** (download + LiteRT-LM bench), unchanged.
 
-- **First time**: install the APK once by hand (download `bondhu-bench-debug.apk` from the GitHub Release `bench-latest`, tap it, allow unknown sources if asked). If you have an older Bondhu Bench (0.1.0) installed, uninstall it first: it was signed with a different key.
-- **Later updates**: use the Update tab. This only works when every build is signed with the same permanent key (see "Signing" below); otherwise Android says the signatures do not match.
+## How the connection works
+- Every request tries the **Primary** first (2.5 s connect timeout). On a network error, timeout or HTTP 5xx it retries once on the **Backup**, then keeps using the Backup for **60 s** before trying the Primary again.
+- Cloudflare Access headers are attached **only** to Backup requests. A 401/403 is reported, not failed over. Redirects are never followed, so tokens cannot be forwarded to another host.
+- The badge in the top bar shows the road in use: **Tailscale**, **Cloudflare** or **Offline**.
+
+## UPI Sync (opt-in)
+When ON, a NotificationListenerService reads only GPay, PhonePe, Paytm, BHIM, bank apps and bank SMS (through the SMS app), extracts direction, amount, payer/merchant, app, UTR and `event_ts` (ISO-8601 IST from the notification time), and queues the event in a local SQLite outbox. WorkManager sends the queue to `POST /api/v1/webhooks/upi` with exponential backoff; 201 (recorded) and 200 (duplicate) both count as synced. Payment requests, promotions, failed payments, OTPs and reminders are ignored. The listener component is disabled in the manifest until the switch is turned on, and Android additionally requires Notification access to be granted by hand.
+
+## First install (sideload)
+1. Uninstall the old **Bondhu Bench** (package `in.bynq.bondhu.bench`) once — it has a different package and key.
+2. Download `bondhu.apk` from the release `bondhu-latest` and install it.
+3. Open **Settings**, enter the URLs and tokens, tap **Test Connection**.
 
 ## Privacy
+- Internet is used for: your own Yantra server, model downloads (Diagnostics), and update checks on GitHub.
+- Microphone only while you hold the mic (runtime permission). Audio is handled by Android's recognizer; BonDhu stores none.
+- Settings are encrypted (Android Keystore). Backups and device-transfer are disabled for all app data.
+- Failure log = events only (code, short technical message, phone model, Android version). Never messages, amounts, tokens or audio.
 
-- Internet is used only for: model downloads from Hugging Face, and update checks/downloads from GitHub. Nothing about you or your phone is sent.
-- No microphone permission. It never records audio.
-- The failure log has events only (time, code, short message, phone model). Never messages, contacts or audio.
-- The report is shared only when **you** tap Share. You can read it first.
-- The fixed bench questions contain no personal data.
-
-## How to build (for the developer)
-
-You need Android Studio (or JDK 17 plus the Android SDK).
-
+## Build (developer)
+JDK 17 + Android SDK 35:
 ```
-./gradlew :app:assembleDebug
+./gradlew testDebugUnitTest assembleDebug
+bash scripts/secret-scan.sh
 ```
-
-The APK appears in `app/build/outputs/apk/debug/`.
-
-### GitHub Actions
-
-`.github/workflows/build-bench-apk.yml` builds the APK on every push and publishes it, together with `latest.json`, to the GitHub Release `bench-latest` (the app's Update tab reads that release). The version code is the CI run number.
+`.github/workflows/build-apk.yml` runs the secret scan, unit tests and debug build on every push. On `main`, when the permanent key is present, it builds the signed **release** APK, checks that its certificate matches the expected fingerprint, and publishes `bondhu.apk` + `latest.json` to the release `bondhu-latest`. The version code is the CI run number.
 
 ### Signing
+Every build that is published is signed with one permanent key (RSA-4096, PKCS12), kept only in GitHub Secrets with a private backup outside this repo:
+`BONDHU_KEYSTORE_B64`, `BONDHU_KEYSTORE_PASSWORD`, `BONDHU_KEY_ALIAS`, `BONDHU_KEY_PASSWORD`.
+Public certificate SHA-256: `30:7C:EC:58:D0:FC:37:07:D0:3F:E7:E6:4A:84:47:8F:30:FC:E7:E2:A3:78:FA:4E:D0:5A:E8:B4:E9:A4:11:EF`.
+Without the secrets, CI still builds and tests (debug key) but never publishes. Never commit a keystore.
 
-Updates need every build signed with the same key. Create one key once (outside this repo, keep a backup), then add these GitHub Secrets (Settings, Secrets and variables, Actions):
-`BONDHU_KEYSTORE_B64` (the keystore file as base64 text), `BONDHU_KEYSTORE_PASSWORD`, `BONDHU_KEY_ALIAS`, `BONDHU_KEY_PASSWORD`.
-Without the secrets the build still works but uses a throw-away debug key (so in-app updates will fail). The CI log prints the certificate SHA-256 of each APK so you can check that it stays the same. Never commit a keystore.
-
-If `gradlew` is ever missing, CI falls back to its own Gradle 8.7. You can re-create the wrapper with `gradle wrapper --gradle-version 8.7`.
-
-## Code map (`app/src/main/java/in/bynq/bondhu/bench/`)
-
-- `MainActivity.kt` - title and the three tabs.
-- `TestScreen.kt`, `ModelsScreen.kt`, `UpdateScreen.kt` - the screens.
-- `Report.kt` - runs every check and builds the JSON text.
-- `DeviceProfile.kt`, `SpeechCheck.kt`, `CpuBench.kt` - the phone checks.
-- `FailureLog.kt` - the privacy-safe event log.
-- `ModelCatalog.kt` - the hard-coded model list and file locations.
-- `HttpDownload.kt` - download helper (redirects, resume, progress).
-- `ModelsViewModel.kt` - model downloads (space check, data warning, cancel, delete).
-- `ModelBench.kt`, `ModelBenchViewModel.kt`, `ModelBenchStore.kt` - the model benchmark (LiteRT-LM 0.16.1) and saved results.
-- `Updater.kt`, `UpdateViewModel.kt`, `InstallResultReceiver.kt` - in-app update with PackageInstaller.
-- `NetworkUtil.kt`, `ShareUtil.kt` - small helpers.
-
-## Notes
-
-- Speech recognition availability is reported once for the phone; Android does not tell us per language without actually listening, and we never listen.
-- Version 0.2.0 is BUILT by CI but not yet field-tested. See `docs/ROADMAP.md`.
+## Code map (`app/src/main/java/in/bynq/bondhu/`)
+- `BondhuApp.kt`, `MainActivity.kt` — app singletons, top bar with transport badge, tabs.
+- `yantra/` — `YantraConfig(Store)` (encrypted settings), `YantraApiClient` (failover engine, SSE), `SseParser`, `YantraModels`, Settings screen.
+- `chat/` — `VoiceChatViewModel` (stream, STT, TTS, sessions) and screen.
+- `ops/` — live ops + Policy HOLD approvals.
+- `upi/` — `UpiParser`, `UpiOutbox` (flush logic), `SqliteUpiOutbox`, `UpiSyncWorker`, `UpiNotificationListener`, ledger screen.
+- `update/` — `Updater` (+ pure `UpdateLogic`), `UpdateViewModel`, `InstallResultReceiver`, screen.
+- `bench/` — Diagnostics (former Bondhu Bench) and shared helpers (`FailureLog`, `HttpDownload`, `NetworkUtil`).
+- Tests: `app/src/test/` — `YantraApiClientTest` (MockWebServer), `SseParserTest`, `UpiParserAndQueueTest`, `UpdaterTest`.

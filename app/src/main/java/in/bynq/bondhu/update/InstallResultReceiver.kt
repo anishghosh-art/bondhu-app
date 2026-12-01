@@ -1,5 +1,6 @@
-package `in`.bynq.bondhu.bench
+package `in`.bynq.bondhu.update
 
+import `in`.bynq.bondhu.bench.FailureLog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent

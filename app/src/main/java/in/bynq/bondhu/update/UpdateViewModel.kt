@@ -1,5 +1,8 @@
-package `in`.bynq.bondhu.bench
+package `in`.bynq.bondhu.update
 
+import `in`.bynq.bondhu.bench.DownloadException
+import `in`.bynq.bondhu.bench.FailureLog
+import `in`.bynq.bondhu.bench.NetworkUtil
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope

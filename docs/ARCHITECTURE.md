@@ -46,7 +46,7 @@ a cloud voice-AI provider answers with the user's context and sends a summary. M
 recording-consent rules to verify. Price per minute passed through to the user's credits.
 
 ## 7. Updates, models, and feedback loop (next build)
-- **In-app update**: app checks the GitHub Release `bench-latest` of this (now public) repo via `GET /repos/anishghosh-art/bondhu-app/releases/tags/bench-latest` (the `/releases/latest` endpoint skips pre-releases and returns 404),
+- **In-app update**: app checks the GitHub Release `bondhu-latest` of this (now public) repo via `GET /repos/anishghosh-art/bondhu-app/releases/tags/bondhu-latest` (the `/releases/latest` endpoint skips pre-releases and returns 404),
   downloads, installs via PackageInstaller. Android always asks the user to confirm once; no silent install for sideloaded apps.
   Requires a **permanent signing key** (CI debug keys differ per run and break updates) and an increasing versionCode (use the CI run number).
 - **In-app model download** (needs INTERNET permission): resumable, shows size, checks free space, verifies hash. Verified 2026-11-19 on Hugging Face: `litert-community/Qwen3-0.6B` and `litert-community/gemma-4-E2B-it-litert-lm` are Apache-2.0 and NOT gated (direct download);
@@ -67,5 +67,6 @@ recording-consent rules to verify. Price per minute passed through to the user's
 | Bondhu Bench: device profile, speech check, CPU bench, failure log, share report | DONE (tested on 1 phone) |
 | CI build + release of APK | DONE |
 | Model bench (speed/RAM/heat/replies), in-app model download, in-app update (PackageInstaller), permanent signing key in CI (0.2.0) | BUILT (not field-tested; needs the signing secrets set once) |
+| v0.3.0 Yantra companion: settings + failover, voice/chat, ops + HOLD approvals, UPI sync + ledger, signed release `bondhu-latest` | BUILT, 56 unit tests pass; not yet field-tested on the phone |
 | Auto problem reports -> GitHub issues | PLAN |
 | Everything else in this document | PLAN |

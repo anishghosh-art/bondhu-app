@@ -1,5 +1,7 @@
-package `in`.bynq.bondhu.bench
+package `in`.bynq.bondhu.update
 
+import `in`.bynq.bondhu.BuildConfig
+import `in`.bynq.bondhu.bench.FailureLog
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
