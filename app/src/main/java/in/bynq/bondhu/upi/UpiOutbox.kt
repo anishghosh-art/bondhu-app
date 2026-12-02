@@ -54,7 +54,7 @@ class UpiOutboxFlusher(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: YantraException) {
-                if (e.kind == YantraException.Kind.BAD_REQUEST && e.httpCode in PERMANENT_FAILURES) {
+                if ((e.kind == YantraException.Kind.BAD_REQUEST || e.kind == YantraException.Kind.CONFLICT) && e.httpCode in PERMANENT_FAILURES) {
                     store.delete(item.id)
                     dropped++
                     continue

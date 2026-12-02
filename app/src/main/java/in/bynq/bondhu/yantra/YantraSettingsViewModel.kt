@@ -7,6 +7,9 @@ import `in`.bynq.bondhu.BondhuApp
 import `in`.bynq.bondhu.bench.FailureLog
 import `in`.bynq.bondhu.upi.UpiNotificationListener
 import `in`.bynq.bondhu.upi.UpiSync
+import `in`.bynq.bondhu.voice.SttEngine
+import `in`.bynq.bondhu.voice.SttPrefs
+import `in`.bynq.bondhu.whatsapp.WhatsAppInbox
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +27,8 @@ data class SettingsForm(
 data class SettingsUi(
     val form: SettingsForm = SettingsForm(),
     val upiSyncEnabled: Boolean = false,
+    val whatsappAssistEnabled: Boolean = false,
+    val sttEngine: SttEngine = SttEngine.SERVER,
     val notificationAccess: Boolean = false,
     val testing: Boolean = false,
     val primaryProbe: ProbeResult? = null,
@@ -40,7 +45,9 @@ class YantraSettingsViewModel(app: Application) : AndroidViewModel(app) {
         store.current().let { c ->
             SettingsUi(
                 form = SettingsForm(c.primaryUrl, c.backupUrl, c.token, c.cfClientId, c.cfClientSecret),
-                upiSyncEnabled = c.upiSyncEnabled
+                upiSyncEnabled = c.upiSyncEnabled,
+                whatsappAssistEnabled = c.whatsappAssistEnabled,
+                sttEngine = SttPrefs.get(app)
             )
         }
     )
@@ -95,14 +102,32 @@ class YantraSettingsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setUpiSync(enabled: Boolean) {
-        try {
-            UpiNotificationListener.setComponentEnabled(getApplication(), enabled)
-        } catch (e: Exception) {
-            FailureLog.logError("UPI_COMPONENT_TOGGLE", e)
-        }
         store.setUpiSync(enabled)
+        syncListenerComponent()
         _ui.update { it.copy(upiSyncEnabled = enabled) }
         if (enabled) UpiSync.enqueue(getApplication())
+    }
+
+    /** Opt-in WhatsApp Assist. Turning it off also forgets every cached message and reply handle. */
+    fun setWhatsappAssist(enabled: Boolean) {
+        store.setWhatsappAssist(enabled)
+        syncListenerComponent()
+        if (!enabled) WhatsAppInbox.clear()
+        _ui.update { it.copy(whatsappAssistEnabled = enabled) }
+    }
+
+    fun setSttEngine(engine: SttEngine) {
+        SttPrefs.set(getApplication(), engine)
+        _ui.update { it.copy(sttEngine = engine) }
+    }
+
+    /** The one listener component is enabled while UPI Sync OR WhatsApp Assist is on. */
+    private fun syncListenerComponent() {
+        try {
+            UpiNotificationListener.syncComponent(getApplication(), store.current())
+        } catch (e: Exception) {
+            FailureLog.logError("LISTENER_COMPONENT_TOGGLE", e)
+        }
     }
 
     fun refreshAccess() {

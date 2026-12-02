@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">BonDhu</string>
-    <string name="upi_listener_label">BonDhu UPI sync</string>
+    <string name="upi_listener_label">BonDhu (UPI sync / WhatsApp Assist)</string>
 </resources>

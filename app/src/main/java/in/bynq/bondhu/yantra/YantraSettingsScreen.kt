@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +43,7 @@ import `in`.bynq.bondhu.ui.PillTone
 import `in`.bynq.bondhu.ui.SectionCard
 import `in`.bynq.bondhu.ui.StatusPill
 import `in`.bynq.bondhu.upi.UpiNotificationListener
+import `in`.bynq.bondhu.voice.SttEngine
 
 /** Yantra Settings: server URLs, token, Cloudflare Access service token, Test Connection, UPI Sync. */
 @Composable
@@ -103,6 +105,38 @@ fun YantraSettingsScreen(vm: YantraSettingsViewModel = viewModel()) {
             }
         }
 
+        SectionCard("Voice input") {
+            Text("STT Engine", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "Server records a voice note and sends it to your Yantra server for the best Bangla + English text. " +
+                    "On-Device uses Android's own recognizer: quick, works offline, saves your Gemini free quota.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SttEngine.entries.forEach { e ->
+                    FilterChip(selected = ui.sttEngine == e, onClick = { vm.setSttEngine(e) }, label = { Text(e.label) })
+                }
+            }
+        }
+
+        SectionCard("WhatsApp Assist (OFF by default)") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Show your WhatsApp / WhatsApp Business notifications in the Ops tab so you can have them read aloud, " +
+                        "ask Bondhu for a draft reply, and send it with one tap. BonDhu never replies by itself, and message " +
+                        "text stays in memory only.",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f)
+                )
+                Switch(checked = ui.whatsappAssistEnabled, onCheckedChange = { vm.setWhatsappAssist(it) })
+            }
+            if (ui.whatsappAssistEnabled) {
+                StatusPill(
+                    if (ui.notificationAccess) "Notification access: granted" else "Notification access: NOT granted (see setup below)",
+                    if (ui.notificationAccess) PillTone.GOOD else PillTone.WARN
+                )
+            }
+        }
+
         SectionCard("Android 13+ sideload setup") {
             Text(
                 "Apps installed from an APK (not Play Store) need one extra step before Android lets them read notifications:",
@@ -110,8 +144,8 @@ fun YantraSettingsScreen(vm: YantraSettingsViewModel = viewModel()) {
             )
             Text(
                 "1. Open App info → tap ⋮ (3 dots, top right) → \"Allow restricted settings\" (Vivo: may be under Permissions).\n" +
-                    "2. Open Notification access → BonDhu UPI sync → Allow.\n" +
-                    "Turn UPI Sync ON above first, otherwise BonDhu will not appear in that list.",
+                    "2. Open Notification access → BonDhu → Allow.\n" +
+                    "Turn UPI Sync or WhatsApp Assist ON above first, otherwise BonDhu will not appear in that list.",
                 style = MaterialTheme.typography.bodySmall
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

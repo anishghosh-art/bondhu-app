@@ -12,7 +12,8 @@ data class YantraConfig(
     val token: String = "",           // YANTRA_UI_TOKEN
     val cfClientId: String = "",      // CF-Access-Client-Id (sent ONLY to the backup URL)
     val cfClientSecret: String = "",  // CF-Access-Client-Secret (sent ONLY to the backup URL)
-    val upiSyncEnabled: Boolean = false
+    val upiSyncEnabled: Boolean = false,
+    val whatsappAssistEnabled: Boolean = false // opt-in, OFF by default
 ) {
     val hasAnyUrl: Boolean get() = primaryUrl.isNotBlank() || backupUrl.isNotBlank()
     val isConfigured: Boolean get() = hasAnyUrl && token.isNotBlank()
@@ -21,7 +22,7 @@ data class YantraConfig(
     override fun toString(): String =
         "YantraConfig(primary=${if (primaryUrl.isBlank()) "unset" else "set"}, " +
             "backup=${if (backupUrl.isBlank()) "unset" else "set"}, token=${if (token.isBlank()) "unset" else "***"}, " +
-            "cfAccess=${if (cfClientId.isBlank()) "unset" else "***"}, upiSync=$upiSyncEnabled)"
+            "cfAccess=${if (cfClientId.isBlank()) "unset" else "***"}, upiSync=$upiSyncEnabled, whatsappAssist=$whatsappAssistEnabled)"
 }
 
 object UrlRules {

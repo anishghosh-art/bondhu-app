@@ -19,6 +19,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
@@ -35,7 +36,7 @@ enum class Transport(val label: String) {
 
 /** A friendly, secret-free error. [kind] decides what the UI says. */
 class YantraException(val kind: Kind, message: String, val httpCode: Int? = null) : IOException(message) {
-    enum class Kind { NOT_CONFIGURED, AUTH, FORBIDDEN, UNREACHABLE, SERVER, BAD_REQUEST, BAD_RESPONSE }
+    enum class Kind { NOT_CONFIGURED, AUTH, FORBIDDEN, UNREACHABLE, SERVER, BAD_REQUEST, BAD_RESPONSE, CONFLICT, BUSY }
 }
 
 /** Result of probing one route in the Settings "Test Connection" button. */
@@ -52,6 +53,8 @@ data class YantraTimeouts(
     val backupConnectMs: Long = 10_000,
     val readMs: Long = 20_000,
     val chatStreamReadMs: Long = 300_000, // agents may think for minutes between events
+    val sttReadMs: Long = 95_000,         // the server's own speech engine limit is 90 s
+    val approveReadMs: Long = 90_000,     // a Social Vault approve may run the post at once
     val opsStreamReadMs: Long = 30_000,   // ops events arrive every 3 s
     val failoverCacheMs: Long = 60_000
 )
@@ -127,6 +130,88 @@ class YantraApiClient(
         }
     }
 
+    // ---------------------------------------------------------------- Phase 4E
+
+    /** Shared session history (Telegram + app + CLI) for one agent. Newest activity first. */
+    suspend fun sessions(agent: String, limit: Int = 20, offset: Int = 0): SessionPage = withContext(Dispatchers.IO) {
+        YantraJson.sessions(
+            requestText(
+                "GET", listOf("api", "v1", "sessions"),
+                query = listOf("agent" to agent, "limit" to limit.toString(), "offset" to offset.toString())
+            )
+        )
+    }
+
+    /** The newest [limit] messages (oldest first). Pass [beforeId] = id of the first message you hold to page back. */
+    suspend fun sessionMessages(agent: String, sessionId: String, limit: Int = 50, beforeId: Long? = null): MessagePage =
+        withContext(Dispatchers.IO) {
+            val q = mutableListOf("agent" to agent, "limit" to limit.toString())
+            if (beforeId != null) q.add("before_id" to beforeId.toString())
+            YantraJson.messages(requestText("GET", listOf("api", "v1", "sessions", sessionId, "messages"), query = q))
+        }
+
+    /**
+     * Server-side speech to text. Sends the raw audio with an explicit Content-Length and the given type
+     * (audio/mp4 for .m4a). Never fails over after an HTTP answer (the engine already ran; a second run on the
+     * other road would double the wait and the Gemini quota). The recording is never logged.
+     */
+    suspend fun transcribe(audio: java.io.File, contentType: String = "audio/mp4"): SttResult = withContext(Dispatchers.IO) {
+        val type = contentType.toMediaType()
+        val (response, _) = execute(
+            idempotent = false,
+            failoverOnServerError = false,
+            clientOverride = { route -> clientFor(route).newBuilder().readTimeout(timeouts.sttReadMs, TimeUnit.MILLISECONDS).build() }
+        ) { base, route ->
+            // Same headers as every API call; the body is the raw audio file (OkHttp sets Content-Length from its size).
+            buildRequest(base, route, "POST", listOf("api", "v1", "stt"), null)
+                .newBuilder().post(audio.asRequestBody(type)).build()
+        }
+        response.use { r ->
+            if (r.code == 200) YantraJson.stt(r.body?.string().orEmpty()) else throw sttError(r)
+        }
+    }
+
+    /** Social Vault requests waiting for the owner. */
+    suspend fun socialPending(): List<SocialPending> = withContext(Dispatchers.IO) {
+        YantraJson.socialPending(requestText("GET", listOf("api", "v1", "social", "pending")))
+    }
+
+    /**
+     * Approve one Social Vault request. NON-idempotent: it may publish at once, so it is never re-sent on the other
+     * road after the first road connected (timeout, 5xx, anything). 90 s read timeout. Returns the new status.
+     */
+    suspend fun approveSocial(id: Long): String = withContext(Dispatchers.IO) {
+        YantraJson.decisionStatus(decideSocial(id, "approve", JSONObject(), timeouts.approveReadMs))
+    }
+
+    suspend fun rejectSocial(id: Long, note: String? = null): String = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        if (!note.isNullOrBlank()) body.put("note", note.trim().take(500))
+        YantraJson.decisionStatus(decideSocial(id, "reject", body, timeouts.approveReadMs))
+    }
+
+    private fun decideSocial(id: Long, verb: String, body: JSONObject, readMs: Long): String {
+        val (response, _) = execute(
+            idempotent = false,
+            failoverOnServerError = false,
+            clientOverride = { route -> clientFor(route).newBuilder().readTimeout(readMs, TimeUnit.MILLISECONDS).build() }
+        ) { base, route -> buildRequest(base, route, "POST", listOf("api", "v1", "social", id.toString(), verb), body) }
+        return response.use { r ->
+            if (r.code >= 500) {
+                // 502 "vault unreachable" / 503 "owner approvals are not configured": the server's words help the owner.
+                val msg = r.body?.string()?.let(YantraJson::errorMessage)
+                throw YantraException(YantraException.Kind.SERVER, msg ?: "Server error (HTTP ${r.code})", r.code)
+            }
+            if (r.code !in 200..299) throw errorFor(r)
+            r.body?.string().orEmpty()
+        }
+    }
+
+    /** The last 30 silent (P2) cron / system log entries, newest first. */
+    suspend fun digest(): List<DigestEntry> = withContext(Dispatchers.IO) {
+        YantraJson.digest(requestText("GET", listOf("api", "v1", "digest")))
+    }
+
     suspend fun upiSummary(): UpiSummary = withContext(Dispatchers.IO) {
         YantraJson.upiSummary(requestText("GET", listOf("api", "v1", "upi", "summary")))
     }
@@ -192,6 +277,7 @@ class YantraApiClient(
      */
     internal fun execute(
         idempotent: Boolean = true,
+        failoverOnServerError: Boolean = true,
         clientOverride: ((Transport) -> OkHttpClient)? = null,
         onCall: (Call) -> Unit = {},
         build: (base: HttpUrl, route: Transport) -> Request
@@ -216,6 +302,11 @@ class YantraApiClient(
                 onCall(call)
                 val response = call.execute()
                 val code = response.code
+                if (code >= 500 && !failoverOnServerError) {
+                    // The app itself answered (for example "engine failed"): that answer is final. Hand it to the caller.
+                    markSuccess(route, primaryFailed, healthy = false)
+                    return response to route
+                }
                 if (code >= 500) {
                     response.close()
                     lastError = YantraException(YantraException.Kind.SERVER, "Server error (HTTP $code)", code)
@@ -258,9 +349,19 @@ class YantraApiClient(
         if (route == Transport.BACKUP) backupClient else primaryClient
 
     /** Builds a request with exactly the right headers for [route]. */
-    internal fun buildRequest(base: HttpUrl, route: Transport, method: String, segments: List<String>, json: JSONObject?): Request {
+    internal fun buildRequest(
+        base: HttpUrl,
+        route: Transport,
+        method: String,
+        segments: List<String>,
+        json: JSONObject?,
+        query: List<Pair<String, String>> = emptyList()
+    ): Request {
         val cfg = config()
-        val url = base.newBuilder().apply { segments.forEach { addPathSegment(it) } }.build()
+        val url = base.newBuilder().apply {
+            segments.forEach { addPathSegment(it) }
+            query.forEach { (k, v) -> addQueryParameter(k, v) }
+        }.build()
         val builder = Request.Builder().url(url).header("User-Agent", userAgent)
         val isApi = segments.firstOrNull() == "api"
         if (isApi) {
@@ -277,15 +378,37 @@ class YantraApiClient(
         return builder.build()
     }
 
-    private fun requestText(method: String, segments: List<String>, json: JSONObject? = null): String {
-        val (response, _) = execute(idempotent = method == "GET") { base, route -> buildRequest(base, route, method, segments, json) }
+    private fun requestText(
+        method: String,
+        segments: List<String>,
+        json: JSONObject? = null,
+        query: List<Pair<String, String>> = emptyList()
+    ): String {
+        val (response, _) = execute(idempotent = method == "GET") { base, route -> buildRequest(base, route, method, segments, json, query) }
         return response.use { r ->
             if (r.code !in 200..299) throw errorFor(r)
             r.body?.string() ?: ""
         }
     }
 
+    /** Friendly messages for the /stt status codes (413/415/422/429/502/504 ...). */
+    private fun sttError(r: Response): YantraException = when (r.code) {
+        401, 403, in 300..399 -> errorFor(r)
+        413 -> YantraException(YantraException.Kind.BAD_REQUEST, "Voice note is too big (max 10 MB).", 413)
+        415 -> YantraException(YantraException.Kind.BAD_REQUEST, "The server could not read this audio format.", 415)
+        422 -> YantraException(YantraException.Kind.BAD_REQUEST, "Voice note is longer than 2 minutes.", 422)
+        429 -> YantraException(YantraException.Kind.BUSY, "The speech engine is busy. Try again in a moment.", 429)
+        502 -> YantraException(YantraException.Kind.SERVER, "The speech engine failed. Try again or switch to On-Device in Settings.", 502)
+        504 -> YantraException(YantraException.Kind.SERVER, "The speech engine took too long. Try a shorter note.", 504)
+        else -> errorFor(r)
+    }
+
     private fun errorFor(r: Response): YantraException = when {
+        r.code == 409 -> YantraException(
+            YantraException.Kind.CONFLICT,
+            (r.body?.string()?.let(YantraJson::errorMessage)) ?: "Already handled or refused by policy (409)",
+            409
+        )
         r.code == 401 -> YantraException(YantraException.Kind.AUTH, "Token rejected (401). Check YANTRA_UI_TOKEN in Settings.", 401)
         r.code in 300..399 -> YantraException(YantraException.Kind.AUTH, "Cloudflare Access refused (redirect). Check the CF Access ID/secret.", r.code)
         r.code == 403 -> YantraException(YantraException.Kind.FORBIDDEN, "Forbidden (403): host not allowed or access denied.", 403)

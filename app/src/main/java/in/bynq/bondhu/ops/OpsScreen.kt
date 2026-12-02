@@ -17,6 +17,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.layout.fillMaxWidth
+import `in`.bynq.bondhu.BondhuApp
+import `in`.bynq.bondhu.ui.TimeFormat
+import `in`.bynq.bondhu.whatsapp.WaMessage
+import `in`.bynq.bondhu.whatsapp.WhatsAppInbox
+import `in`.bynq.bondhu.yantra.SocialPending
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -45,16 +52,31 @@ import `in`.bynq.bondhu.yantra.OpsSnapshot
 /** Ops monitor (live meters) + pending Policy HOLD approvals. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun OpsScreen(vm: OpsViewModel = viewModel()) {
+fun OpsScreen(
+    onReadAloud: (String) -> Unit = {},
+    onDraft: (WaMessage) -> Unit = {},
+    vm: OpsViewModel = viewModel()
+) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val token by vm.approvalToken.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val app = context.applicationContext as BondhuApp
+    val config by app.configStore.config.collectAsStateWithLifecycle()
+    val waMessages by WhatsAppInbox.messages.collectAsStateWithLifecycle()
+    var rejectTarget by remember { mutableStateOf<SocialPending?>(null) }
+    var replyTarget by remember { mutableStateOf<WaMessage?>(null) }
+    var digestOpen by remember { mutableStateOf(false) }
 
     // Stream only while this tab is on screen; stops when the app goes to the background.
     LifecycleStartEffect(Unit) {
         vm.startOps()
         onStopOrDispose { vm.stopOps() }
     }
-    LaunchedEffect(Unit) { vm.refreshHolds() }
+    LaunchedEffect(Unit) {
+        vm.refreshHolds()
+        vm.refreshSocial()
+        vm.refreshDigest()
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -87,9 +109,131 @@ fun OpsScreen(vm: OpsViewModel = viewModel()) {
                 }
             }
         }
+
+        SocialVaultSection(ui, onRefresh = { vm.refreshSocial() }, onApprove = { vm.approveSocial(it) }, onReject = { rejectTarget = it })
+
+        SectionCard("Quiet Digest (P2) — ${ui.digest.size}") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { digestOpen = !digestOpen }) { Text(if (digestOpen) "Hide" else "Show") }
+                OutlinedButton(onClick = { vm.refreshDigest() }, enabled = !ui.loadingDigest) { Text(if (ui.loadingDigest) "Loading…" else "Refresh") }
+            }
+            ui.digestError?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            if (digestOpen) {
+                if (ui.digest.isEmpty() && ui.digestLoaded) Text("Nothing in the quiet digest.", style = MaterialTheme.typography.bodySmall)
+                ui.digest.forEach { e ->
+                    Column {
+                        Text("${e.source.ifBlank { "system" }} · ${e.ts}", style = MaterialTheme.typography.labelSmall)
+                        Text(e.text, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        if (config.whatsappAssistEnabled) {
+            MessagesCard(waMessages, onReadAloud = onReadAloud, onDraft = onDraft, onReply = { replyTarget = it })
+        }
+    }
+
+    rejectTarget?.let { target ->
+        RejectDialog(target, onDismiss = { rejectTarget = null }) { note -> vm.rejectSocial(target.id, note); rejectTarget = null }
+    }
+    replyTarget?.let { target ->
+        ReplyDialog(target, onDismiss = { replyTarget = null }) { text ->
+            // The owner reviewed the text and tapped Send: only now is the cached RemoteInput fired.
+            WhatsAppInbox.sendReply(context, target.id, text)
+            replyTarget = null
+        }
     }
 
     token?.let { ApprovalTokenDialog(it) { vm.dismissToken() } }
+}
+
+@Composable
+private fun SocialVaultSection(ui: OpsUi, onRefresh: () -> Unit, onApprove: (Long) -> Unit, onReject: (SocialPending) -> Unit) {
+    SectionCard("Social Vault Approvals (${ui.social.size})") {
+        OutlinedButton(onClick = onRefresh, enabled = !ui.loadingSocial) { Text(if (ui.loadingSocial) "Loading…" else "Refresh") }
+        ui.socialMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        if (ui.social.isEmpty() && !ui.loadingSocial) Text("Nothing waiting.", style = MaterialTheme.typography.bodySmall)
+        ui.social.forEach { p ->
+            SectionCard("${p.accountId.ifBlank { "account" }} · ${p.action.ifBlank { "action" }}") {
+                Text("By ${p.actor.ifBlank { "?" }} · risk ${p.risk.ifBlank { "?" }}", style = MaterialTheme.typography.labelSmall)
+                p.runAt?.let { Text("Runs: " + TimeFormat.absolute(it.toDouble()), style = MaterialTheme.typography.labelSmall) }
+                    ?: Text("Runs as soon as you approve.", style = MaterialTheme.typography.labelSmall)
+                if (p.reason.isNotBlank()) Text("Why: ${p.reason}", style = MaterialTheme.typography.bodySmall)
+                if (p.text.isNotBlank()) Text(p.text, style = MaterialTheme.typography.bodyMedium)
+                if (p.imageUrl != null) Text("Image attached", style = MaterialTheme.typography.labelSmall)
+                if (p.carouselCount > 0) Text("Carousel: ${p.carouselCount} items", style = MaterialTheme.typography.labelSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onApprove(p.id) }, enabled = ui.busySocialId == null) {
+                        Text(if (ui.busySocialId == p.id) "Working…" else "Approve")
+                    }
+                    OutlinedButton(onClick = { onReject(p) }, enabled = ui.busySocialId == null) { Text("Reject") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RejectDialog(p: SocialPending, onDismiss: () -> Unit, onConfirm: (String?) -> Unit) {
+    var note by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reject this request?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${p.accountId} · ${p.action}", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = note, onValueChange = { note = it.take(500) }, label = { Text("Note (optional)") }, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = { Button(onClick = { onConfirm(note.ifBlank { null }) }) { Text("Reject") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+/** WhatsApp Assist: the notifications currently on screen, with three owner-controlled buttons each. */
+@Composable
+private fun MessagesCard(
+    messages: List<WaMessage>,
+    onReadAloud: (String) -> Unit,
+    onDraft: (WaMessage) -> Unit,
+    onReply: (WaMessage) -> Unit
+) {
+    SectionCard("Messages (WhatsApp) — ${messages.size}") {
+        if (messages.isEmpty()) Text("No WhatsApp notifications right now.", style = MaterialTheme.typography.bodySmall)
+        messages.forEach { m ->
+            SectionCard(m.sender.ifBlank { "WhatsApp" }) {
+                Text(m.text, style = MaterialTheme.typography.bodyMedium)
+                if (!m.draft.isNullOrBlank()) Text("Draft ready: tap Send Reply to review it.", style = MaterialTheme.typography.labelSmall)
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onReadAloud("${m.sender}. ${m.text}") }) { Text("Read Aloud") }
+                    OutlinedButton(onClick = { onDraft(m) }) { Text("Draft with Bondhu") }
+                    Button(onClick = { onReply(m) }, enabled = m.canReply) { Text("Send Reply") }
+                }
+                if (!m.canReply) Text("This notification has no reply button (answer in WhatsApp).", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+/** The reply is shown here, editable, and only leaves the phone when the owner taps Send. */
+@Composable
+private fun ReplyDialog(m: WaMessage, onDismiss: () -> Unit, onSend: (String) -> Unit) {
+    var text by remember(m.id) { mutableStateOf(m.draft.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reply to ${m.sender.ifBlank { "WhatsApp" }}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(m.text, style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = text, onValueChange = { text = it.take(1000) }, label = { Text("Your reply") }, modifier = Modifier.fillMaxWidth())
+                Text("Nothing is sent until you tap Send.", style = MaterialTheme.typography.labelSmall)
+            }
+        },
+        confirmButton = { Button(onClick = { onSend(text) }, enabled = text.isNotBlank()) { Text("Send") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

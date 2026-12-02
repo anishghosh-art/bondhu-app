@@ -70,6 +70,14 @@ fun ModelsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (!`in`.bynq.bondhu.BuildConfig.LOCAL_AI) {
+            Text(
+                "Install Local-AI flavor to run on-device models. This is the small remote-only build; " +
+                    "it talks to your Yantra server and does not include the on-device model runtime.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
         Text(
             "Download a model, then tap Run bench. The bench asks 9 fixed questions " +
                 "(Bengali, Hindi, English) and measures speed, memory and heat. " +
@@ -192,7 +200,7 @@ private fun ModelCard(
                     Button(onClick = onDownload) { Text("Download") }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onRunBench, enabled = !anyBenchRunning) { Text("Run bench") }
+                        Button(onClick = onRunBench, enabled = !anyBenchRunning && `in`.bynq.bondhu.BuildConfig.LOCAL_AI) { Text("Run bench") }
                         OutlinedButton(onClick = onDelete, enabled = !thisBenchRunning) { Text("Delete model") }
                     }
                 }

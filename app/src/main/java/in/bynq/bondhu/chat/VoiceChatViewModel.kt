@@ -16,9 +16,17 @@ import `in`.bynq.bondhu.bench.FailureLog
 import `in`.bynq.bondhu.voice.AgentVoicePrefs
 import `in`.bynq.bondhu.voice.AgentVoiceProfile
 import `in`.bynq.bondhu.voice.DictationBuffer
+import `in`.bynq.bondhu.voice.SttEngine
+import `in`.bynq.bondhu.voice.SttPrefs
+import `in`.bynq.bondhu.voice.VoiceNote
+import `in`.bynq.bondhu.voice.VoiceNoteRecorder
+import `in`.bynq.bondhu.whatsapp.WhatsAppInbox
+import `in`.bynq.bondhu.whatsapp.WhatsAppPrompt
 import `in`.bynq.bondhu.voice.TtsPronunciation
 import `in`.bynq.bondhu.voice.VoiceCatalog
 import `in`.bynq.bondhu.yantra.ChatEvent
+import `in`.bynq.bondhu.yantra.SessionMessage
+import `in`.bynq.bondhu.yantra.SessionSummary
 import `in`.bynq.bondhu.yantra.YantraException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -26,6 +34,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -43,7 +52,35 @@ enum class VoiceLang(val label: String, val tag: String) {
     HI("हिन्दी", "hi-IN")
 }
 
-data class ChatLine(val fromUser: Boolean, val text: String)
+/**
+ * One chat bubble. [toolLogs] are the diff/tool blocks the server sent during that turn; they are never bubbles of
+ * their own, the screen shows them behind a "Tool & diff log (N)" pill. [id] is the server message id (history only).
+ */
+data class ChatLine(
+    val fromUser: Boolean,
+    val text: String,
+    val toolLogs: List<String> = emptyList(),
+    val id: Long? = null
+)
+
+/** Spoken-language guess for text we did not write (a WhatsApp message): by script, else the chat language. */
+fun guessLangTag(text: String, fallback: String): String {
+    var bn = 0
+    var hi = 0
+    for (ch in text) {
+        when (Character.UnicodeBlock.of(ch)) {
+            Character.UnicodeBlock.BENGALI -> bn++
+            Character.UnicodeBlock.DEVANAGARI -> hi++
+            else -> Unit
+        }
+    }
+    return when {
+        bn >= 2 && bn >= hi -> "bn-IN"
+        hi >= 2 -> "hi-IN"
+        text.any { it.isLetter() && it.code < 128 } && bn == 0 && hi == 0 -> "en-IN"
+        else -> fallback
+    }
+}
 
 data class ChatUi(
     val agent: Agent = Agent.SUTRA,
@@ -59,7 +96,19 @@ data class ChatUi(
     /** OFF by default: after you tap Stop the text stays in the box for review. */
     val autoSendVoice: Boolean = false,
     val error: String? = null,
-    val lastReply: String? = null
+    // ---- shared session history (drawer) ----
+    val activeSessionId: String? = null,
+    val sessions: List<SessionSummary> = emptyList(),
+    val sessionsHasMore: Boolean = false,
+    val sessionsLoading: Boolean = false,
+    val sessionsError: String? = null,
+    val loadingHistory: Boolean = false,
+    val hasOlder: Boolean = false,
+    val loadingOlder: Boolean = false,
+    // ---- voice note (server STT) ----
+    val recording: Boolean = false,
+    val recordSeconds: Int = 0,
+    val transcribing: Boolean = false
 )
 
 /**
@@ -79,16 +128,27 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
     private val sessionPrefs = app.getSharedPreferences("chat_sessions", Context.MODE_PRIVATE)
     private val voicePrefs = AgentVoicePrefs(app)
 
-    private val _ui = MutableStateFlow(ChatUi(autoSendVoice = sessionPrefs.getBoolean(K_AUTO_SEND, false)))
+    private val _ui = MutableStateFlow(
+        ChatUi(
+            autoSendVoice = sessionPrefs.getBoolean(K_AUTO_SEND, false),
+            activeSessionId = sessionPrefs.getString("session_${Agent.SUTRA.wire}", null)
+        )
+    )
     val ui: StateFlow<ChatUi> = _ui
 
     /** In-memory history per agent, so switching chips does not lose the conversation. */
     private val history = HashMap<Agent, List<ChatLine>>()
     private var streamJob: Job? = null
+    private var sessionsJob: Job? = null
+    private var historyJob: Job? = null
+    private var timerJob: Job? = null
+    private var transcribeJob: Job? = null
+    private val noteRecorder = VoiceNoteRecorder(app)
+    /** Set by "Draft with Bondhu": the next reply is stored as the draft for this WhatsApp message id. */
+    private var pendingDraftFor: String? = null
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var lastReplyAgent: Agent = Agent.SUTRA
 
     private var recognizer: SpeechRecognizer? = null
     private enum class Phase { IDLE, LISTENING, FINALIZING }
@@ -125,7 +185,17 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
         val current = _ui.value
         if (current.agent == a || current.streaming) return
         history[current.agent] = current.lines
-        _ui.update { it.copy(agent = a, lines = history[a].orEmpty(), status = null, error = null) }
+        sessionsJob?.cancel()
+        historyJob?.cancel()
+        _ui.update {
+            it.copy(
+                agent = a, lines = history[a].orEmpty(), status = null, error = null,
+                activeSessionId = sessionId(a), sessions = emptyList(), sessionsHasMore = false,
+                sessionsLoading = false, sessionsError = null, hasOlder = false, loadingHistory = false, loadingOlder = false
+            )
+        }
+        refreshSessions()
+        if (history[a].isNullOrEmpty()) loadActiveHistory()
     }
 
     fun selectLang(l: VoiceLang) {
@@ -149,8 +219,107 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
         val a = _ui.value.agent
         sessionPrefs.edit().remove(sessionKey(a)).apply()
         history.remove(a)
-        _ui.update { it.copy(lines = emptyList(), status = null, error = null, streaming = false, lastReply = null) }
+        historyJob?.cancel()
+        _ui.update {
+            it.copy(
+                lines = emptyList(), status = null, error = null, streaming = false,
+                activeSessionId = null, hasOlder = false, loadingHistory = false, loadingOlder = false
+            )
+        }
     }
+
+    // ---------------------------------------------------------------- shared session history (drawer)
+
+    /** Newest 20 sessions of the current agent (Telegram + app + CLI). Called when the drawer opens. */
+    fun refreshSessions() = loadSessions(reset = true)
+
+    fun loadMoreSessions() = loadSessions(reset = false)
+
+    private fun loadSessions(reset: Boolean) {
+        val agent = _ui.value.agent
+        if (_ui.value.sessionsLoading) return
+        if (!bondhu.configStore.current().isConfigured) return
+        val offset = if (reset) 0 else _ui.value.sessions.size
+        _ui.update { it.copy(sessionsLoading = true, sessionsError = null) }
+        sessionsJob = viewModelScope.launch {
+            try {
+                val page = bondhu.api.sessions(agent.wire, SESSION_PAGE, offset)
+                _ui.update { s ->
+                    if (s.agent != agent) s.copy(sessionsLoading = false)
+                    else s.copy(
+                        sessions = if (reset) page.sessions else s.sessions + page.sessions.filter { n -> s.sessions.none { it.id == n.id } },
+                        sessionsHasMore = page.hasMore,
+                        sessionsLoading = false
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _ui.update { it.copy(sessionsLoading = false, sessionsError = (e as? YantraException)?.message ?: "Could not load chats.") }
+            }
+        }
+    }
+
+    /** Opens a session from the drawer and resumes exactly that server session id for the next message. */
+    fun openSession(sessionId: String) {
+        if (_ui.value.streaming || sessionId.isBlank()) return
+        stopSpeaking()
+        val agent = _ui.value.agent
+        saveSession(agent, sessionId)
+        history.remove(agent)
+        loadHistory(agent, sessionId)
+    }
+
+    /** After a restart the saved session has no lines on screen: fetch its newest messages once. */
+    fun loadActiveHistory() {
+        val s = _ui.value
+        val sid = sessionId(s.agent) ?: return
+        if (s.lines.isNotEmpty() || s.loadingHistory || !bondhu.configStore.current().isConfigured) return
+        loadHistory(s.agent, sid, quiet = true)
+    }
+
+    private fun loadHistory(agent: Agent, sid: String, quiet: Boolean = false) {
+        historyJob?.cancel()
+        _ui.update { it.copy(lines = emptyList(), activeSessionId = sid, loadingHistory = true, hasOlder = false, error = null) }
+        historyJob = viewModelScope.launch {
+            try {
+                val page = bondhu.api.sessionMessages(agent.wire, sid, MESSAGE_PAGE, null)
+                _ui.update { s ->
+                    if (s.agent != agent || s.activeSessionId != sid) s
+                    else s.copy(lines = page.messages.map(::toLine), hasOlder = page.hasMore, loadingHistory = false)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _ui.update { it.copy(loadingHistory = false, error = if (quiet) it.error else ((e as? YantraException)?.message ?: "Could not load that chat.")) }
+            }
+        }
+    }
+
+    /** "Load older messages": pages backwards with before_id = id of the oldest message we hold. */
+    fun loadOlder() {
+        val s = _ui.value
+        val sid = s.activeSessionId ?: return
+        val firstId = s.lines.firstNotNullOfOrNull { it.id } ?: return
+        if (s.loadingOlder || !s.hasOlder) return
+        val agent = s.agent
+        _ui.update { it.copy(loadingOlder = true) }
+        viewModelScope.launch {
+            try {
+                val page = bondhu.api.sessionMessages(agent.wire, sid, MESSAGE_PAGE, firstId)
+                _ui.update { cur ->
+                    if (cur.agent != agent || cur.activeSessionId != sid) cur.copy(loadingOlder = false)
+                    else cur.copy(lines = page.messages.map(::toLine) + cur.lines, hasOlder = page.hasMore, loadingOlder = false)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _ui.update { it.copy(loadingOlder = false, error = (e as? YantraException)?.message ?: "Could not load older messages.") }
+            }
+        }
+    }
+
+    private fun toLine(m: SessionMessage) = ChatLine(m.fromUser, m.content, id = m.id)
 
     // ---------------------------------------------------------------- message box
 
@@ -169,25 +338,34 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
         send(text)
     }
 
-    fun send(text: String, fromMic: Boolean = false) {
+    /** [shownAs] replaces the bubble text when the prompt itself should not be shown (the WhatsApp draft prompt). */
+    fun send(text: String, fromMic: Boolean = false, shownAs: String? = null) {
         val prompt = text.trim()
         if (prompt.isEmpty() || _ui.value.streaming) return
         stopSpeaking()
         val agent = _ui.value.agent
         val voiceMode = fromMic || _ui.value.voiceReplies
-        _ui.update { it.copy(lines = it.lines + ChatLine(true, prompt), streaming = true, status = "Thinking…", error = null) }
+        val draftFor = pendingDraftFor
+        pendingDraftFor = null
+        _ui.update { it.copy(lines = it.lines + ChatLine(true, shownAs ?: prompt), streaming = true, status = "Thinking…", error = null) }
 
         streamJob = viewModelScope.launch {
             val replyParts = ArrayList<String>()
+            // tool_log blocks of THIS turn: collected here, attached to the reply bubble, never bubbles themselves.
+            val toolLogs = ArrayList<String>()
             try {
                 bondhu.api.chatStream(agent.wire, prompt, sessionId(agent), voiceMode).collect { ev ->
                     when (ev) {
                         is ChatEvent.Status -> _ui.update { it.copy(status = ev.text) }
+                        is ChatEvent.ToolLog -> if (ev.text.isNotBlank()) toolLogs.add(ev.text)
                         is ChatEvent.Message -> {
                             ev.sessionId?.let { saveSession(agent, it) }
                             if (ev.text.isNotBlank()) {
                                 replyParts.add(ev.text)
-                                _ui.update { it.copy(lines = it.lines + ChatLine(false, ev.text), status = null) }
+                                val logs = toolLogs.toList()
+                                toolLogs.clear()
+                                _ui.update { it.copy(lines = it.lines + ChatLine(false, ev.text, logs), status = null) }
+                                draftFor?.let { id -> WhatsAppInbox.setDraft(id, ev.text) }
                             }
                         }
                         is ChatEvent.Done -> ev.sessionId?.let { saveSession(agent, it) }
@@ -195,8 +373,12 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 val reply = replyParts.joinToString("\n\n")
-                _ui.update { it.copy(streaming = false, status = null, lastReply = reply.ifBlank { it.lastReply }) }
-                if (reply.isNotBlank()) lastReplyAgent = agent
+                _ui.update { it.copy(streaming = false, status = null) }
+                if (reply.isBlank() && toolLogs.isNotEmpty()) {
+                    // Only logs, no reply (for example the run was cut off): keep them reachable behind the pill.
+                    val logs = toolLogs.toList()
+                    _ui.update { it.copy(lines = it.lines + ChatLine(false, "(no reply)", logs)) }
+                }
                 if (reply.isNotBlank() && voiceMode) speak(reply, agent)
             } catch (e: CancellationException) {
                 _ui.update { it.copy(streaming = false, status = null) }
@@ -215,8 +397,35 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun saveSession(agent: Agent, id: String) {
-        if (id.isNotBlank()) sessionPrefs.edit().putString(sessionKey(agent), id).apply()
+        if (id.isBlank()) return
+        sessionPrefs.edit().putString(sessionKey(agent), id).apply()
+        _ui.update { if (it.agent == agent) it.copy(activeSessionId = id) else it }
     }
+
+    // ---------------------------------------------------------------- WhatsApp Assist hand-offs (owner-controlled)
+
+    /**
+     * "Draft with Bondhu": sends the sanitized sender + text to the Bondhu chat as UNTRUSTED quoted data and asks for a
+     * suggested reply. The reply lands in the chat and is stored as the draft for that message; nothing is sent to
+     * WhatsApp until the owner reviews it and taps Send.
+     */
+    fun draftWhatsAppReply(messageId: String, sender: String, text: String) {
+        if (_ui.value.streaming) {
+            _ui.update { it.copy(error = "Wait for the current reply to finish.") }
+            return
+        }
+        if (_ui.value.agent != Agent.BONDHU) selectAgent(Agent.BONDHU)
+        pendingDraftFor = messageId
+        send(WhatsAppPrompt.build(sender, text), shownAs = "Draft a reply to ${sender.take(40).ifBlank { "this" }}'s WhatsApp message")
+    }
+
+    /** "Read Aloud": speaks any text (a WhatsApp message) in the guessed language of that text. */
+    fun readAloud(text: String) {
+        val tag = guessLangTag(text, _ui.value.lang.tag)
+        speak(text, _ui.value.agent, tag)
+    }
+
+
 
     // ---------------------------------------------------------------- text to speech
 
@@ -224,10 +433,10 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
      * Speaks [text] in the agent's own voice. The text is cleaned for speech (markdown, URLs, Bengali
      * pronunciation of names); the text on screen is untouched.
      */
-    private fun speak(text: String, agent: Agent) {
+    private fun speak(text: String, agent: Agent, tagOverride: String? = null) {
         val t = tts ?: return
         if (!ttsReady) return
-        val tag = _ui.value.lang.tag
+        val tag = tagOverride ?: _ui.value.lang.tag
         val r = t.setLanguage(Locale.forLanguageTag(tag))
         if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
             FailureLog.log("TTS_LANG_MISSING", tag)
@@ -245,13 +454,99 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun replay() {
-        _ui.value.lastReply?.let { speak(it, lastReplyAgent) }
+    /** The speaker icon inside an assistant bubble: speaks that bubble in the current agent's voice. */
+    fun speakLine(text: String) {
+        if (text.isBlank()) return
+        speak(text, _ui.value.agent)
     }
 
     fun stopSpeaking() {
         tts?.stop()
         _ui.update { it.copy(speaking = false) }
+    }
+
+    // ---------------------------------------------------------------- voice note (server STT)
+
+    /** True when the mic button should record a voice note for the server (the default engine). */
+    fun usesServerStt(): Boolean = SttPrefs.get(getApplication()) == SttEngine.SERVER
+
+    /** Mic button, server mode. Call only after RECORD_AUDIO was granted; main thread. */
+    fun startVoiceNote() {
+        val s = _ui.value
+        if (s.recording || s.transcribing || s.listening) return
+        stopSpeaking()
+        if (!noteRecorder.start()) {
+            _ui.update { it.copy(error = "Could not start the microphone.") }
+            return
+        }
+        _ui.update { it.copy(recording = true, recordSeconds = 0, error = null) }
+        timerJob?.cancel()
+        timerJob = viewModelScope.launch {
+            var sec = 0
+            while (isActive) {
+                delay(1_000)
+                sec++
+                _ui.update { it.copy(recordSeconds = sec) }
+                if (VoiceNote.shouldAutoStop(sec)) {
+                    stopVoiceNote()
+                    break
+                }
+            }
+        }
+    }
+
+    /** "■ Stop & Transcribe" (also the 115 s auto-stop and the app going to the background). */
+    fun stopVoiceNote() {
+        if (!_ui.value.recording) return
+        timerJob?.cancel()
+        timerJob = null
+        val seconds = _ui.value.recordSeconds
+        val file = noteRecorder.stop()
+        _ui.update { it.copy(recording = false, recordSeconds = 0) }
+        if (file == null || seconds < VoiceNote.MIN_SECONDS) {
+            file?.delete()
+            _ui.update { it.copy(error = "That was too short. Hold the note a little longer.") }
+            return
+        }
+        if (file.length() > VoiceNote.MAX_BYTES) {
+            file.delete()
+            _ui.update { it.copy(error = "Voice note is too big. Try a shorter one.") }
+            return
+        }
+        _ui.update { it.copy(transcribing = true, error = null) }
+        transcribeJob = viewModelScope.launch {
+            try {
+                val result = bondhu.api.transcribe(file, VoiceNote.CONTENT_TYPE)
+                applyTranscript(result.text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: YantraException) {
+                _ui.update { it.copy(error = e.message) }
+            } catch (e: Exception) {
+                FailureLog.log("STT_UPLOAD_FAILED", e.javaClass.simpleName) // class name only, never audio or text
+                _ui.update { it.copy(error = "Could not transcribe. Check the connection and try again.") }
+            } finally {
+                file.delete() // the recording never stays on the phone
+                _ui.update { it.copy(transcribing = false) }
+            }
+        }
+    }
+
+    /** Puts the transcript into the message box, or sends it at once when "Auto-send voice" is ON. */
+    private fun applyTranscript(text: String) {
+        val heard = text.trim()
+        if (heard.isEmpty()) {
+            _ui.update { it.copy(error = "Didn't catch anything. Tap the mic and try again.") }
+            return
+        }
+        val merged = listOf(_ui.value.input.trim(), heard).filter { it.isNotEmpty() }.joinToString(" ")
+        val s = _ui.value
+        if (s.autoSendVoice && !s.streaming) {
+            _ui.update { it.copy(input = "") }
+            send(merged, fromMic = true)
+        } else {
+            _ui.update { it.copy(input = merged) }
+        }
     }
 
     // ---------------------------------------------------------------- speech to text (tap start / tap stop)
@@ -353,6 +648,7 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
      * in the box for review; nothing is auto-sent from here.
      */
     fun stopMicAndSpeech() {
+        if (_ui.value.recording) stopVoiceNote() // ON_STOP: stop recording and transcribe what was said
         if (phase != Phase.IDLE) {
             pushText()
             cancelDictation()
@@ -435,6 +731,11 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         phase = Phase.IDLE
         streamJob?.cancel()
+        sessionsJob?.cancel()
+        historyJob?.cancel()
+        timerJob?.cancel()
+        transcribeJob?.cancel()
+        noteRecorder.discard()
         recognizer?.destroy()
         recognizer = null
         tts?.stop()
@@ -447,5 +748,7 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
         const val LAST_CHUNK = "bondhu_reply_last"
         const val K_AUTO_SEND = "auto_send_voice"
         const val MAX_EMPTY_CYCLES = 3
+        const val SESSION_PAGE = 20
+        const val MESSAGE_PAGE = 50
     }
 }

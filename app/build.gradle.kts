@@ -31,10 +31,26 @@ android {
         // versionCode must grow with every build, or Android refuses to update the app.
         // CI sets GITHUB_RUN_NUMBER automatically; on a laptop it is 1.
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "0.3.1"
-        // Real phones are 64-bit ARM. Dropping the x86_64 emulator copy of the LiteRT-LM native library
-        // saves ~25 MB per download.
-        ndk { abiFilters += "arm64-v8a" }
+        versionName = "0.4.0"
+    }
+
+    // Two flavors, one dimension:
+    //  - remoteOnly  (the default, published by CI): NO on-device model runtime, so the APK stays small.
+    //                 Diagnostics > Models shows "Install Local-AI flavor to run on-device models".
+    //  - withLocalAi: adds LiteRT-LM (about 35 MB of native code) so the local-model experiments still compile.
+    flavorDimensions += "ai"
+    productFlavors {
+        create("remoteOnly") {
+            dimension = "ai"
+            buildConfigField("boolean", "LOCAL_AI", "false")
+        }
+        create("withLocalAi") {
+            dimension = "ai"
+            buildConfigField("boolean", "LOCAL_AI", "true")
+            // Real phones are 64-bit ARM. Dropping the x86_64 emulator copy of the LiteRT-LM native library
+            // saves ~25 MB per download.
+            ndk { abiFilters += "arm64-v8a" }
+        }
     }
 
     signingConfigs {
@@ -106,10 +122,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    // On-device language model runtime (LiteRT-LM). Pinned to 0.16.1 on purpose:
+    // On-device language model runtime (LiteRT-LM), only in the withLocalAi flavor. Pinned to 0.16.1 on purpose:
     //  - it exists on Google Maven (checked 2026-11-19),
     //  - the Qwen3 model card reports that 0.18.0 and newer break the "thinking" model file.
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
+    "withLocalAiImplementation"("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
 
     // Networking: OkHttp gives us per-request timeouts, cancellable calls and streaming for SSE.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

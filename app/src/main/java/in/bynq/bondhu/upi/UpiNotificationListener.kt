@@ -9,11 +9,19 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
 import `in`.bynq.bondhu.BondhuApp
+import `in`.bynq.bondhu.whatsapp.WhatsAppInbox
+import `in`.bynq.bondhu.whatsapp.WhatsAppRules
+import `in`.bynq.bondhu.yantra.YantraConfig
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * Reads payment notifications ONLY when the user switched "UPI Sync" ON in Yantra Settings.
+ * One notification listener for two opt-in features, each OFF by default:
+ *  - UPI Sync: payment notifications (GPay / PhonePe / ...) go to the owner's ledger;
+ *  - WhatsApp Assist: WhatsApp notifications show in the Messages card (read aloud / draft / reply by tap).
+ * Every notification from any other app is ignored without being read.
+ *
+ * UPI Sync details:
  *
  * Off by default, twice over:
  *  1. the component is disabled in the manifest (android:enabled="false") until the toggle enables it;
@@ -28,7 +36,12 @@ class UpiNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val n = sbn ?: return
         val app = application as? BondhuApp ?: return
-        if (!app.configStore.current().upiSyncEnabled) return
+        val cfg = app.configStore.current()
+        if (WhatsAppRules.isWatchedPackage(n.packageName)) {
+            if (cfg.whatsappAssistEnabled) handleWhatsApp(n)
+            return
+        }
+        if (!cfg.upiSyncEnabled) return
         if (!UpiParser.isWatchedPackage(n.packageName)) return
         if (n.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
 
@@ -48,11 +61,39 @@ class UpiNotificationListener : NotificationListenerService() {
         }
     }
 
+    /** WhatsApp Assist: cache the message (memory only) and its reply handle. Never replies by itself. */
+    private fun handleWhatsApp(n: StatusBarNotification) {
+        val notification = n.notification
+        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return // the "3 new messages" roll-up
+        val extras = notification.extras
+        val sender = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
+            ?.toString().orEmpty()
+        if (text.isBlank()) return
+        val key = n.key
+        val now = System.currentTimeMillis()
+        // Reply action: the one that carries a free-text RemoteInput.
+        val action = notification.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
+        val pending = action?.actionIntent
+        val inputs = action?.remoteInputs?.filter { it.allowFreeFormInput }?.toTypedArray()
+        worker.execute {
+            if (WhatsAppInbox.echo.isEcho(text, now)) return@execute // our own reply coming back
+            if (!WhatsAppInbox.dedupe.shouldProcess(key, sender, text, now)) return@execute
+            WhatsAppInbox.put(key, sender, text, n.postTime, pending, inputs)
+        }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        val n = sbn ?: return
+        if (WhatsAppRules.isWatchedPackage(n.packageName)) WhatsAppInbox.remove(n.key) // dismissed or replied: forget it
+    }
+
     /** OEM task killers (Vivo etc.) can unbind the listener: ask Android to bind it again. */
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         val app = application as? BondhuApp ?: return
-        if (app.configStore.current().upiSyncEnabled) {
+        val cfg = app.configStore.current()
+        if (cfg.upiSyncEnabled || cfg.whatsappAssistEnabled) {
             try { requestRebind(component(this)) } catch (_: Exception) { }
         }
     }
@@ -73,6 +114,10 @@ class UpiNotificationListener : NotificationListenerService() {
                 PackageManager.DONT_KILL_APP
             )
         }
+
+        /** The component is on when ANY feature that needs it is on. */
+        fun syncComponent(context: Context, cfg: YantraConfig) =
+            setComponentEnabled(context, cfg.upiSyncEnabled || cfg.whatsappAssistEnabled)
 
         /** True when the user granted Notification access to this app in Android settings. */
         fun hasNotificationAccess(context: Context): Boolean =

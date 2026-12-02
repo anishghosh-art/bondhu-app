@@ -55,10 +55,12 @@ jobs:
             echo "::warning title=Signing key::Permanent signing key NOT configured: debug key only, release will not be published"
           fi
 
-      - name: Unit tests + debug build
+      # remoteOnly = the small APK without the on-device model runtime (what we publish).
+      # The withLocalAi flavor is built only on request (it adds ~35 MB of native code).
+      - name: Unit tests + lint + debug build (remoteOnly)
         run: |
           chmod +x ./gradlew
-          ./gradlew testDebugUnitTest assembleDebug --stacktrace
+          ./gradlew testRemoteOnlyDebugUnitTest lintRemoteOnlyDebug assembleRemoteOnlyDebug --stacktrace
 
       - name: Test summary
         if: always()
@@ -66,7 +68,7 @@ jobs:
           python3 - <<'PY'
           import glob, xml.etree.ElementTree as ET
           t = f = e = s = 0
-          for p in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
+          for p in glob.glob("app/build/test-results/testRemoteOnlyDebugUnitTest/*.xml"):
               r = ET.parse(p).getroot()
               t += int(r.get("tests", 0)); f += int(r.get("failures", 0)); e += int(r.get("errors", 0)); s += int(r.get("skipped", 0))
           print(f"::notice title=Unit tests::{t} tests, {t - f - e - s} passed, {f} failed, {e} errors, {s} skipped")
@@ -74,15 +76,15 @@ jobs:
 
       - name: Signed release build (only with the permanent key)
         if: env.BONDHU_KEYSTORE_PATH != ''
-        run: ./gradlew assembleRelease --stacktrace
+        run: ./gradlew assembleRemoteOnlyRelease --stacktrace
 
       # Pick the APK, print its signing certificate (public info), write latest.json for the in-app updater.
       - name: Prepare release files (APK, checksum, latest.json)
         run: |
           if [ -n "${BONDHU_KEYSTORE_PATH:-}" ]; then
-            APK=app/build/outputs/apk/release/app-release.apk
+            APK=$(ls app/build/outputs/apk/remoteOnly/release/*.apk | head -n 1)
           else
-            APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+            APK=$(ls app/build/outputs/apk/remoteOnly/debug/*.apk | head -n 1)
           fi
           cp "$APK" "$APK_NAME"
 
@@ -94,7 +96,9 @@ jobs:
 
           SHA=$(sha256sum "$APK_NAME" | cut -d' ' -f1)
           VERSION_NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
-          echo "::notice title=APK::$APK_NAME v$VERSION_NAME build ${{ github.run_number }} sha256 $SHA"
+          echo "::notice title=APK::$APK_NAME v$VERSION_NAME build ${{ github.run_number }} sha256 $SHA size $(stat -c%s "$APK_NAME") bytes"
+          # Size guard: the remote-only APK must stay under 12 MB.
+          if [ "$(stat -c%s "$APK_NAME")" -gt 12582912 ]; then echo "::error title=APK too big::over 12 MB"; exit 1; fi
           jq -n \
             --argjson versionCode "${{ github.run_number }}" \
             --arg versionName "$VERSION_NAME" \

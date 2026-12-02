@@ -32,11 +32,14 @@ class YantraConfigStore(context: Context) {
             .putString(K_CF_ID, newConfig.cfClientId)
             .putString(K_CF_SECRET, newConfig.cfClientSecret)
             .putBoolean(K_UPI, newConfig.upiSyncEnabled)
+            .putBoolean(K_WA, newConfig.whatsappAssistEnabled)
             .apply()
         _config.value = newConfig
     }
 
     fun setUpiSync(enabled: Boolean) = save(current().copy(upiSyncEnabled = enabled))
+
+    fun setWhatsappAssist(enabled: Boolean) = save(current().copy(whatsappAssistEnabled = enabled))
 
     private fun read() = YantraConfig(
         primaryUrl = prefs.getString(K_PRIMARY, "") ?: "",
@@ -44,7 +47,8 @@ class YantraConfigStore(context: Context) {
         token = prefs.getString(K_TOKEN, "") ?: "",
         cfClientId = prefs.getString(K_CF_ID, "") ?: "",
         cfClientSecret = prefs.getString(K_CF_SECRET, "") ?: "",
-        upiSyncEnabled = prefs.getBoolean(K_UPI, false)
+        upiSyncEnabled = prefs.getBoolean(K_UPI, false),
+        whatsappAssistEnabled = prefs.getBoolean(K_WA, false)
     )
 
     private fun create(): SharedPreferences {
@@ -87,5 +91,6 @@ class YantraConfigStore(context: Context) {
         const val K_CF_ID = "cf_access_client_id"
         const val K_CF_SECRET = "cf_access_client_secret"
         const val K_UPI = "upi_sync_enabled"
+        const val K_WA = "whatsapp_assist_enabled"
     }
 }

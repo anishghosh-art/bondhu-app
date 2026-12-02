@@ -27,7 +27,7 @@ class BondhuApp : Application() {
         // Keep the listener component in step with the saved toggle (e.g. after an app update).
         kotlin.concurrent.thread(name = "bondhu-init") {
             try {
-                UpiNotificationListener.setComponentEnabled(this, configStore.current().upiSyncEnabled)
+                UpiNotificationListener.syncComponent(this, configStore.current())
             } catch (e: Exception) {
                 FailureLog.logError("UPI_COMPONENT_TOGGLE", e)
             }

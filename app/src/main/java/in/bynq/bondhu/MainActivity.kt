@@ -13,7 +13,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
+import `in`.bynq.bondhu.chat.ChatDrawer
+import `in`.bynq.bondhu.chat.VoiceChatViewModel
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -65,12 +78,38 @@ fun BondhuRoot() {
     val app = LocalContext.current.applicationContext as BondhuApp
     val transport by app.api.transport.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    // One chat ViewModel for the drawer, the Chat tab and the WhatsApp hand-offs from the Ops tab.
+    val chatVm: VoiceChatViewModel = viewModel()
+    val chatUi by chatVm.ui.collectAsStateWithLifecycle()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    // The drawer lists the selected agent's server-side session history: refresh it whenever it opens.
+    LaunchedEffect(drawerState.currentValue) {
+        if (drawerState.currentValue == DrawerValue.Open) chatVm.refreshSessions()
+    }
 
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = tab == 0,
+        drawerContent = {
+            ChatDrawer(
+                ui = chatUi,
+                onAgent = { a -> chatVm.selectAgent(a); tab = 0; scope.launch { drawerState.close() } },
+                onNewChat = { chatVm.newChat(); tab = 0; scope.launch { drawerState.close() } },
+                onSession = { sess -> chatVm.openSession(sess.id); tab = 0; scope.launch { drawerState.close() } },
+                onLoadMore = { chatVm.loadMoreSessions() },
+                onRefresh = { chatVm.refreshSessions() }
+            )
+        }
+    ) {
     Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 12.dp, end = 16.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                Icon(Icons.Default.Menu, contentDescription = "Menu: agents and chat history")
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text("BonDhu  v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge)
                 Text("বন্ধু — Yantra companion", style = MaterialTheme.typography.bodySmall)
@@ -84,14 +123,18 @@ fun BondhuRoot() {
         }
         Box(modifier = Modifier.fillMaxSize()) {
             when (tab) {
-                0 -> VoiceChatScreen()
-                1 -> OpsScreen()
+                0 -> VoiceChatScreen(chatVm)
+                1 -> OpsScreen(
+                    onReadAloud = { text -> chatVm.readAloud(text) },
+                    onDraft = { m -> chatVm.draftWhatsAppReply(m.id, m.sender, m.text); tab = 0 }
+                )
                 2 -> UpiScreen()
                 3 -> YantraSettingsScreen()
                 4 -> UpdateScreen()
                 else -> DiagnosticsScreen()
             }
         }
+    }
     }
 }
 
