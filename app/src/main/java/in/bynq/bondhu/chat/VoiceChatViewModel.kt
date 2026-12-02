@@ -286,12 +286,16 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
                 val page = bondhu.api.sessionMessages(agent.wire, sid, MESSAGE_PAGE, null)
                 _ui.update { s ->
                     if (s.agent != agent || s.activeSessionId != sid) s
-                    else s.copy(lines = page.messages.map(::toLine), hasOlder = page.hasMore, loadingHistory = false)
+                    // The user may already have sent a message while this loaded: put the history BEFORE what is on screen.
+                    else s.copy(lines = page.messages.map(::toLine) + s.lines, hasOlder = page.hasMore, loadingHistory = false)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _ui.update { it.copy(loadingHistory = false, error = if (quiet) it.error else ((e as? YantraException)?.message ?: "Could not load that chat.")) }
+                _ui.update { s ->
+                    if (s.agent != agent || s.activeSessionId != sid) s
+                    else s.copy(loadingHistory = false, error = if (quiet) s.error else ((e as? YantraException)?.message ?: "Could not load that chat."))
+                }
             }
         }
     }
@@ -514,10 +518,11 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         _ui.update { it.copy(transcribing = true, error = null) }
+        val agentAtStop = _ui.value.agent
         transcribeJob = viewModelScope.launch {
             try {
                 val result = bondhu.api.transcribe(file, VoiceNote.CONTENT_TYPE)
-                applyTranscript(result.text)
+                applyTranscript(result.text, agentAtStop)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: YantraException) {
@@ -533,7 +538,7 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Puts the transcript into the message box, or sends it at once when "Auto-send voice" is ON. */
-    private fun applyTranscript(text: String) {
+    private fun applyTranscript(text: String, agentAtStop: Agent) {
         val heard = text.trim()
         if (heard.isEmpty()) {
             _ui.update { it.copy(error = "Didn't catch anything. Tap the mic and try again.") }
@@ -541,7 +546,8 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         val merged = listOf(_ui.value.input.trim(), heard).filter { it.isNotEmpty() }.joinToString(" ")
         val s = _ui.value
-        if (s.autoSendVoice && !s.streaming) {
+        // Auto-send only into the chat the note was recorded in; if the owner switched agent meanwhile, just fill the box.
+        if (s.autoSendVoice && !s.streaming && s.agent == agentAtStop) {
             _ui.update { it.copy(input = "") }
             send(merged, fromMic = true)
         } else {

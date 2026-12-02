@@ -45,9 +45,10 @@ The project owner (a beginner in coding/ML) writes casual Bengali. Private worki
 - Commits end with the attribution lines the session asks for. Push only when the user has asked for it.
 
 ## Current status (2026-12-02)
+- v0.4.0 (Phase 4E): remoteOnly/withLocalAi flavors (CI publishes remoteOnly, R8-shrunk, ~3.4 MB), drawer + shared session history, tool_log pill, Stop button, voice-note STT, Social Vault approvals + Quiet Digest, opt-in WhatsApp Assist. Not yet field-tested on a phone.
 - v0.3.1: tap-to-start/stop dictation (no cutoff), Bengali TTS pronunciation map, per-agent voices + Settings override, mic/TTS stop on background.
 - v0.3.0 (Phase 4D): Yantra settings + dual-road failover, voice/chat hub, ops + HOLD approvals, UPI sync, signed release.
-  80 JVM unit tests (v0.3.1). Field test on the owner's phone still pending (see `docs/ARCHITECTURE.md` status table).
+  120 JVM unit tests (v0.4.0). Field test on the owner's phone still pending (see `docs/ARCHITECTURE.md` status table).
 - Permanent signing key created 2026-12-02 (cert SHA-256 in README). Backup is in the owner's Drive, never in git.
 - Not built: the standalone local-model Bondhu app (see `docs/ARCHITECTURE.md`).
 

@@ -24,6 +24,8 @@ class BondhuApp : Application() {
     override fun onCreate() {
         super.onCreate()
         FailureLog.init(this)
+        // A voice note left over from a killed process is audio at rest: delete it.
+        java.io.File(cacheDir, "voice_note.m4a").delete()
         // Keep the listener component in step with the saved toggle (e.g. after an app update).
         kotlin.concurrent.thread(name = "bondhu-init") {
             try {

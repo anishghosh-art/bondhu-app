@@ -77,6 +77,7 @@ object WhatsAppInbox {
             remove(id) // replied: the cached handle is cleared
             true
         } catch (e: PendingIntent.CanceledException) {
+            echo.forget(reply) // nothing was sent, so no echo is coming
             remove(id)
             false
         }

@@ -77,6 +77,12 @@ class EchoGuard(private val ttlMs: Long = 120_000L) {
         sent[norm(text)] = nowMs
     }
 
+    /** Undo [markSent] (the send failed, so no echo will come). */
+    @Synchronized
+    fun forget(text: String) {
+        sent.remove(norm(text))
+    }
+
     /** True when [text] equals (or ends with, for "You: ..." prefixes) a reply sent within the last 120 s. */
     @Synchronized
     fun isEcho(text: String, nowMs: Long): Boolean {

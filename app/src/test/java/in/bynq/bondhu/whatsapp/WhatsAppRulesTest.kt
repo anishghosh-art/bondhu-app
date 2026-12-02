@@ -48,6 +48,14 @@ class WhatsAppRulesTest {
     }
 
     @Test
+    fun echoGuard_forgetUndoesAFailedSend() {
+        val g = EchoGuard()
+        g.markSent("ok", 0L)
+        g.forget("ok")
+        assertFalse("a real incoming \"ok\" must not be dropped after a failed send", g.isEcho("ok", 1_000L))
+    }
+
+    @Test
     fun echoGuard_emptyCacheNeverMatches() {
         assertFalse(EchoGuard().isEcho("anything", 5L))
     }

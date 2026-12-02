@@ -64,6 +64,7 @@ fun OpsScreen(
     val config by app.configStore.config.collectAsStateWithLifecycle()
     val waMessages by WhatsAppInbox.messages.collectAsStateWithLifecycle()
     var rejectTarget by remember { mutableStateOf<SocialPending?>(null) }
+    var approveTarget by remember { mutableStateOf<SocialPending?>(null) }
     var replyTarget by remember { mutableStateOf<WaMessage?>(null) }
     var digestOpen by remember { mutableStateOf(false) }
 
@@ -110,7 +111,7 @@ fun OpsScreen(
             }
         }
 
-        SocialVaultSection(ui, onRefresh = { vm.refreshSocial() }, onApprove = { vm.approveSocial(it) }, onReject = { rejectTarget = it })
+        SocialVaultSection(ui, onRefresh = { vm.refreshSocial() }, onApprove = { approveTarget = it }, onReject = { rejectTarget = it })
 
         SectionCard("Quiet Digest (P2) — ${ui.digest.size}") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -134,14 +135,25 @@ fun OpsScreen(
         }
     }
 
+    approveTarget?.let { target ->
+        // One accidental tap could publish at once, so approving needs a second, explicit tap.
+        AlertDialog(
+            onDismissRequest = { approveTarget = null },
+            title = { Text("Approve and publish?") },
+            text = { Text("${target.accountId} · ${target.action}\n\n${target.text.take(200)}") },
+            confirmButton = { Button(onClick = { vm.approveSocial(target.id); approveTarget = null }) { Text("Approve") } },
+            dismissButton = { TextButton(onClick = { approveTarget = null }) { Text("Cancel") } }
+        )
+    }
     rejectTarget?.let { target ->
         RejectDialog(target, onDismiss = { rejectTarget = null }) { note -> vm.rejectSocial(target.id, note); rejectTarget = null }
     }
     replyTarget?.let { target ->
         ReplyDialog(target, onDismiss = { replyTarget = null }) { text ->
             // The owner reviewed the text and tapped Send: only now is the cached RemoteInput fired.
-            WhatsAppInbox.sendReply(context, target.id, text)
+            val sent = WhatsAppInbox.sendReply(context, target.id, text)
             replyTarget = null
+            if (!sent) android.widget.Toast.makeText(context, "Could not send. Reply in WhatsApp instead.", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -149,7 +161,7 @@ fun OpsScreen(
 }
 
 @Composable
-private fun SocialVaultSection(ui: OpsUi, onRefresh: () -> Unit, onApprove: (Long) -> Unit, onReject: (SocialPending) -> Unit) {
+private fun SocialVaultSection(ui: OpsUi, onRefresh: () -> Unit, onApprove: (SocialPending) -> Unit, onReject: (SocialPending) -> Unit) {
     SectionCard("Social Vault Approvals (${ui.social.size})") {
         OutlinedButton(onClick = onRefresh, enabled = !ui.loadingSocial) { Text(if (ui.loadingSocial) "Loading…" else "Refresh") }
         ui.socialMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
@@ -164,7 +176,7 @@ private fun SocialVaultSection(ui: OpsUi, onRefresh: () -> Unit, onApprove: (Lon
                 if (p.imageUrl != null) Text("Image attached", style = MaterialTheme.typography.labelSmall)
                 if (p.carouselCount > 0) Text("Carousel: ${p.carouselCount} items", style = MaterialTheme.typography.labelSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onApprove(p.id) }, enabled = ui.busySocialId == null) {
+                    Button(onClick = { onApprove(p) }, enabled = ui.busySocialId == null) {
                         Text(if (ui.busySocialId == p.id) "Working…" else "Approve")
                     }
                     OutlinedButton(onClick = { onReject(p) }, enabled = ui.busySocialId == null) { Text("Reject") }

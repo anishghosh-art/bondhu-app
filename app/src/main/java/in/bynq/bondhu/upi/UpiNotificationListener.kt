@@ -85,7 +85,11 @@ class UpiNotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val n = sbn ?: return
-        if (WhatsAppRules.isWatchedPackage(n.packageName)) WhatsAppInbox.remove(n.key) // dismissed or replied: forget it
+        // Same worker as the posts, so a quick post-then-dismiss cannot leave a stale entry behind.
+        if (WhatsAppRules.isWatchedPackage(n.packageName)) {
+            val key = n.key
+            worker.execute { WhatsAppInbox.remove(key) }
+        }
     }
 
     /** OEM task killers (Vivo etc.) can unbind the listener: ask Android to bind it again. */

@@ -74,6 +74,16 @@ jobs:
           print(f"::notice title=Unit tests::{t} tests, {t - f - e - s} passed, {f} failed, {e} errors, {s} skipped")
           PY
 
+      # Always exercise R8 + resource shrinking, even without the signing key, so a shrink problem shows up here
+      # and not only in a published APK.
+      - name: R8 release build + size guard (no key needed)
+        if: env.BONDHU_KEYSTORE_PATH == ''
+        run: |
+          ./gradlew assembleRemoteOnlyRelease --stacktrace
+          SIZE=$(stat -c%s app/build/outputs/apk/remoteOnly/release/*.apk)
+          echo "::notice title=Release APK size::$SIZE bytes (unsigned, R8)"
+          if [ "$SIZE" -gt 12582912 ]; then echo "::error title=APK too big::over 12 MB"; exit 1; fi
+
       - name: Signed release build (only with the permanent key)
         if: env.BONDHU_KEYSTORE_PATH != ''
         run: ./gradlew assembleRemoteOnlyRelease --stacktrace
@@ -97,8 +107,11 @@ jobs:
           SHA=$(sha256sum "$APK_NAME" | cut -d' ' -f1)
           VERSION_NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
           echo "::notice title=APK::$APK_NAME v$VERSION_NAME build ${{ github.run_number }} sha256 $SHA size $(stat -c%s "$APK_NAME") bytes"
-          # Size guard: the remote-only APK must stay under 12 MB.
-          if [ "$(stat -c%s "$APK_NAME")" -gt 12582912 ]; then echo "::error title=APK too big::over 12 MB"; exit 1; fi
+          # Size guard: the shipped (signed, R8-shrunk release) APK must stay under 12 MB. The unshrunk debug
+          # fallback (no signing key) is bigger by design and is checked through the unsigned release build below.
+          if [ -n "${BONDHU_KEYSTORE_PATH:-}" ] && [ "$(stat -c%s "$APK_NAME")" -gt 12582912 ]; then
+            echo "::error title=APK too big::over 12 MB"; exit 1
+          fi
           jq -n \
             --argjson versionCode "${{ github.run_number }}" \
             --arg versionName "$VERSION_NAME" \
