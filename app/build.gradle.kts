@@ -70,9 +70,10 @@ android {
             if (hasPermanentKey) signingConfig = signingConfigs.getByName("bondhu")
         }
         release {
-            // No R8 shrinking yet: LiteRT-LM (Diagnostics) uses JNI/reflection and has not been
-            // tested shrunk on a real phone. Keep rules are prepared in proguard-rules.pro.
-            isMinifyEnabled = false
+            // R8 shrinking is ON for the remoteOnly release (that is how it gets under 12 MB: Compose + Material 3
+            // are most of the code). The withLocalAi flavor stays unshrunk, see androidComponents below.
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (hasPermanentKey) signingConfig = signingConfigs.getByName("bondhu")
         }
@@ -97,6 +98,15 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true // gives us BuildConfig.VERSION_CODE / VERSION_NAME for the updater
+    }
+}
+
+// LiteRT-LM (withLocalAi) uses JNI/reflection and has not been tested shrunk on a real phone, so only the
+// remoteOnly release is minified.
+androidComponents {
+    beforeVariants(selector().withFlavor("ai" to "withLocalAi")) { variantBuilder ->
+        variantBuilder.isMinifyEnabled = false
+        variantBuilder.shrinkResources = false
     }
 }
 
