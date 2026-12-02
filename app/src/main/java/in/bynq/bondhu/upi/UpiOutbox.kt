@@ -77,6 +77,6 @@ class UpiOutboxFlusher(
     }
 
     private companion object {
-        val PERMANENT_FAILURES = setOf(400, 413, 422)
+        val PERMANENT_FAILURES = setOf(400, 405, 409, 413, 415, 422)
     }
 }

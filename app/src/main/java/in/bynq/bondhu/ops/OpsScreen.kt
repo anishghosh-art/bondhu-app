@@ -117,9 +117,10 @@ private fun OpsStrip(s: OpsSnapshot) {
  * token is dropped from memory as soon as the dialog closes.
  */
 @Composable
-private fun ApprovalTokenDialog(token: String, onDismiss: () -> Unit) {
+private fun ApprovalTokenDialog(token: String, onDismissRequest: () -> Unit) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
+    val onDismiss = { clearApprovalClip(context); onDismissRequest() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -141,12 +142,24 @@ private fun ApprovalTokenDialog(token: String, onDismiss: () -> Unit) {
     )
 }
 
+/** Removes the approval token from the clipboard, but only if it is still OUR clip (never clears the user's own copy). */
+private fun clearApprovalClip(context: Context) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    if (cm.primaryClipDescription?.label == CLIP_LABEL) {
+        cm.clearPrimaryClip()
+    }
+}
+
+private const val CLIP_LABEL = "approval"
+
 private fun copySensitive(context: Context, value: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    val clip = ClipData.newPlainText("approval", value)
+    val clip = ClipData.newPlainText(CLIP_LABEL, value)
     val extras = PersistableBundle()
     if (Build.VERSION.SDK_INT >= 33) extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
     else extras.putBoolean("android.content.extra.IS_SENSITIVE", true)
     clip.description.extras = extras
     cm.setPrimaryClip(clip)
+    // Best effort: also wipe it after 45 s even if the user never closes the dialog.
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ clearApprovalClip(context.applicationContext) }, 45_000)
 }

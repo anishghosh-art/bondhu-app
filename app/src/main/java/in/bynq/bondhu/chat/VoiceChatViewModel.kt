@@ -100,7 +100,7 @@ class VoiceChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectAgent(a: Agent) {
         val current = _ui.value
-        if (current.agent == a) return
+        if (current.agent == a || current.streaming) return
         history[current.agent] = current.lines
         _ui.update { it.copy(agent = a, lines = history[a].orEmpty(), status = null, error = null) }
     }

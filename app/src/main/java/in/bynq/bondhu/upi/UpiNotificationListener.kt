@@ -48,6 +48,15 @@ class UpiNotificationListener : NotificationListenerService() {
         }
     }
 
+    /** OEM task killers (Vivo etc.) can unbind the listener: ask Android to bind it again. */
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        val app = application as? BondhuApp ?: return
+        if (app.configStore.current().upiSyncEnabled) {
+            try { requestRebind(component(this)) } catch (_: Exception) { }
+        }
+    }
+
     override fun onDestroy() {
         worker.shutdown()
         super.onDestroy()

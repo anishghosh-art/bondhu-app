@@ -74,7 +74,7 @@ fun VoiceChatScreen(vm: VoiceChatViewModel = viewModel()) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Agent.entries.forEach { a ->
-                FilterChip(selected = ui.agent == a, onClick = { vm.selectAgent(a) }, label = { Text(a.label) })
+                FilterChip(selected = ui.agent == a, onClick = { vm.selectAgent(a) }, enabled = !ui.streaming, label = { Text(a.label) })
             }
             TextButton(onClick = { vm.newChat() }) { Text("New Chat") }
         }

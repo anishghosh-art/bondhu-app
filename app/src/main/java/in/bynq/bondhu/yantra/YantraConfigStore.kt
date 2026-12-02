@@ -67,10 +67,16 @@ class YantraConfigStore(context: Context) {
      */
     private fun openPrefs(): SharedPreferences = try {
         create()
-    } catch (e: Exception) {
-        FailureLog.log("CONFIG_STORE_RESET", e.javaClass.simpleName)
-        appContext.deleteSharedPreferences(FILE)
-        create()
+    } catch (first: Exception) {
+        // Keystore hiccups can be transient (e.g. right after boot): retry once before deleting anything.
+        try {
+            Thread.sleep(300)
+            create()
+        } catch (e: Exception) {
+            FailureLog.log("CONFIG_STORE_RESET", e.javaClass.simpleName)
+            appContext.deleteSharedPreferences(FILE)
+            create()
+        }
     }
 
     private companion object {

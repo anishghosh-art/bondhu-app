@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.Connection
+import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -22,6 +24,7 @@ import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /** Which road a request took. Shown as the badge in the top bar. */
 enum class Transport(val label: String) {
@@ -117,8 +120,8 @@ class YantraApiClient(
         val (response, _) = execute { base, route -> buildRequest(base, route, "POST", listOf("api", "v1", "webhooks", "upi"), payload) }
         response.use { r ->
             when (r.code) {
-                201 -> UpiPostResult.RECORDED
                 200 -> UpiPostResult.DUPLICATE
+                in 201..299 -> UpiPostResult.RECORDED // any other 2xx: accepted, never resend forever
                 else -> throw errorFor(r)
             }
         }
@@ -188,6 +191,7 @@ class YantraApiClient(
      * The returned Response is OPEN: the caller must close it.
      */
     internal fun execute(
+        idempotent: Boolean = true,
         clientOverride: ((Transport) -> OkHttpClient)? = null,
         onCall: (Call) -> Unit = {},
         build: (base: HttpUrl, route: Transport) -> Request
@@ -199,35 +203,46 @@ class YantraApiClient(
         var primaryFailed = false
         for (route in routes) {
             val base = baseFor(route, cfg) ?: continue
-            val client = clientOverride?.invoke(route) ?: clientFor(route)
+            // Tracks whether a connection was ever established: if not, the server cannot have seen the request.
+            val connected = java.util.concurrent.atomic.AtomicBoolean(false)
+            val client = (clientOverride?.invoke(route) ?: clientFor(route)).newBuilder()
+                .eventListener(object : EventListener() {
+                    override fun connectionAcquired(call: Call, connection: Connection) { connected.set(true) }
+                })
+                .build()
             var call: Call? = null
             try {
                 call = client.newCall(build(base, route))
                 onCall(call)
                 val response = call.execute()
-                if (response.code >= 500) {
-                    val code = response.code
+                val code = response.code
+                if (code >= 500) {
                     response.close()
                     lastError = YantraException(YantraException.Kind.SERVER, "Server error (HTTP $code)", code)
                     if (route == Transport.PRIMARY) primaryFailed = true
+                    // A POST that may already have run (HTTP 500 etc.) must not be re-sent on the other road.
+                    // Gateway errors (502/503/504) mean the app behind the proxy never got it: safe to retry.
+                    if (!idempotent && code !in GATEWAY_ERRORS) break
                     continue
                 }
-                markSuccess(route, primaryFailed)
+                markSuccess(route, primaryFailed, healthy = code !in 300..399 && code != 401 && code != 403)
                 return response to route
             } catch (e: IOException) {
                 if (call?.isCanceled() == true) throw e // the user/coroutine stopped it: no failover
                 lastError = YantraException(YantraException.Kind.UNREACHABLE, "Cannot reach the ${route.label} address", null)
                 if (route == Transport.PRIMARY) primaryFailed = true
+                // Connected, then failed mid-request: a non-idempotent POST may have been processed. Do not re-send.
+                if (!idempotent && connected.get()) break
             }
         }
         _transport.value = Transport.OFFLINE
         throw lastError ?: YantraException(YantraException.Kind.NOT_CONFIGURED, "No server address set")
     }
 
-    private fun markSuccess(route: Transport, primaryFailed: Boolean) {
+    private fun markSuccess(route: Transport, primaryFailed: Boolean, healthy: Boolean = true) {
         when (route) {
             Transport.PRIMARY -> backupPreferredUntilMs = 0L // primary is healthy again: forget the failover
-            Transport.BACKUP -> if (primaryFailed) backupPreferredUntilMs = clockMs() + timeouts.failoverCacheMs
+            Transport.BACKUP -> if (primaryFailed && healthy) backupPreferredUntilMs = clockMs() + timeouts.failoverCacheMs
             Transport.OFFLINE -> Unit
         }
         _transport.value = route
@@ -263,7 +278,7 @@ class YantraApiClient(
     }
 
     private fun requestText(method: String, segments: List<String>, json: JSONObject? = null): String {
-        val (response, _) = execute { base, route -> buildRequest(base, route, method, segments, json) }
+        val (response, _) = execute(idempotent = method == "GET") { base, route -> buildRequest(base, route, method, segments, json) }
         return response.use { r ->
             if (r.code !in 200..299) throw errorFor(r)
             r.body?.string() ?: ""
@@ -283,14 +298,18 @@ class YantraApiClient(
      * Opens an SSE stream (with failover on connect) and emits parsed events until the server
      * closes it, an `done`/`error` event arrives, or the collector is cancelled.
      */
+    @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class) // onCancelling = true: see comment below
     private fun sse(segments: List<String>, method: String, json: JSONObject?, readMs: Long): Flow<SseEvent> = flow {
         val job = currentCoroutineContext()[Job]
-        var activeCall: Call? = null
-        val handle = job?.invokeOnCompletion { activeCall?.cancel() }
+        val activeCall = AtomicReference<Call?>(null)
+        // onCancelling = true: close the socket the moment cancellation STARTS. The reader thread is blocked in
+        // readUtf8Line(), which ignores coroutine cancellation, so waiting for completion would hold the connection.
+        val handle = job?.invokeOnCompletion(onCancelling = true, invokeImmediately = true) { activeCall.get()?.cancel() }
         try {
             val (response, _) = execute(
+                idempotent = method == "GET",
                 clientOverride = { route -> clientFor(route).newBuilder().readTimeout(readMs, TimeUnit.MILLISECONDS).build() },
-                onCall = { activeCall = it }
+                onCall = { activeCall.set(it) }
             ) { base, route ->
                 buildRequest(base, route, method, segments, json).newBuilder()
                     .header("Accept", "text/event-stream")
@@ -316,6 +335,7 @@ class YantraApiClient(
     }.flowOn(Dispatchers.IO)
 
     private companion object {
+        val GATEWAY_ERRORS = setOf(502, 503, 504)
         val JSON = "application/json; charset=utf-8".toMediaType()
     }
 }

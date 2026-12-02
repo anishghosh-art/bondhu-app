@@ -1,6 +1,7 @@
 package `in`.bynq.bondhu.yantra
 
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -302,5 +303,83 @@ class YantraApiClientTest {
         assertEquals(ChatEvent.Message("hi", null), events[0])
         assertEquals(Transport.BACKUP, api.transport.value)
         assertEquals("s-9", JSONObject(backup.takeRequest().body.readUtf8()).getString("session_id"))
+    }
+
+    @Test
+    fun postApprove_timeoutAfterConnect_isNotResentToBackup() = runBlocking {
+        primary.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)) // server may have processed it
+        backup.enqueue(MockResponse().setBody("""{"approval_token":"must-not-be-requested"}"""))
+        try {
+            client().approveHold("h1")
+            fail("expected an error")
+        } catch (e: YantraException) {
+            assertEquals(YantraException.Kind.UNREACHABLE, e.kind)
+        }
+        assertEquals("approve must never be re-sent after a mid-request failure", 0, backup.requestCount)
+    }
+
+    @Test
+    fun postApprove_connectionRefused_stillFailsOverSafely() = runBlocking {
+        val dead = primary.url("/").toString()
+        primary.shutdown()
+        backup.enqueue(MockResponse().setBody("""{"approval_token":"tok-1"}"""))
+        assertEquals("tok-1", client(config(primaryUrl = dead)).approveHold("h1"))
+    }
+
+    @Test
+    fun post500_isNotRetried_butGateway503Is() = runBlocking {
+        primary.enqueue(MockResponse().setResponseCode(500))
+        try {
+            client().rejectHold("h1")
+            fail("expected an error")
+        } catch (e: YantraException) {
+            assertEquals(YantraException.Kind.SERVER, e.kind)
+        }
+        assertEquals(0, backup.requestCount)
+
+        primary.enqueue(MockResponse().setResponseCode(503))
+        backup.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        client().rejectHold("h2")
+        assertEquals(1, backup.requestCount)
+    }
+
+    @Test
+    fun backup403_doesNotArmTheFailoverCache() = runBlocking {
+        primary.enqueue(MockResponse().setResponseCode(503))
+        backup.enqueue(MockResponse().setResponseCode(403))
+        val api = client()
+        try { api.holds(); fail("expected 403") } catch (e: YantraException) {
+            assertEquals(YantraException.Kind.FORBIDDEN, e.kind)
+        }
+        assertFalse("a misconfigured backup must not pin traffic for 60 s", api.isBackupCached())
+    }
+
+    @Test
+    fun upi_anyOther2xx_countsAsSynced() = runBlocking {
+        primary.enqueue(MockResponse().setResponseCode(202))
+        assertEquals(UpiPostResult.RECORDED, client().postUpiEvent(JSONObject().put("a", 1)))
+    }
+
+    @Test
+    fun chatStream_cancelClosesConnectionPromptly() = runBlocking {
+        // Server sends one event then stalls with the socket open.
+        primary.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody("event: status\ndata: {\"text\":\"Thinking...\"}\n\n")
+                .setSocketPolicy(SocketPolicy.KEEP_OPEN)
+        )
+        val api = YantraApiClient(
+            config = { config() },
+            timeouts = YantraTimeouts(primaryConnectMs = 500, backupConnectMs = 500, readMs = 400, chatStreamReadMs = 60_000)
+        )
+        val got = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            api.chatStream("default", "x", null, false).collect { got.complete(Unit) }
+        }
+        kotlinx.coroutines.withTimeout(5_000) { got.await() }
+        val t0 = System.nanoTime()
+        job.cancel()
+        kotlinx.coroutines.withTimeout(5_000) { job.join() } // would take ~60 s if the socket stayed open
+        assertTrue("cancel took too long", (System.nanoTime() - t0) / 1_000_000 < 3_000)
     }
 }

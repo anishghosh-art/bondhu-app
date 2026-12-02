@@ -25,10 +25,12 @@ class BondhuApp : Application() {
         super.onCreate()
         FailureLog.init(this)
         // Keep the listener component in step with the saved toggle (e.g. after an app update).
-        try {
-            UpiNotificationListener.setComponentEnabled(this, configStore.current().upiSyncEnabled)
-        } catch (e: Exception) {
-            FailureLog.logError("UPI_COMPONENT_TOGGLE", e)
+        kotlin.concurrent.thread(name = "bondhu-init") {
+            try {
+                UpiNotificationListener.setComponentEnabled(this, configStore.current().upiSyncEnabled)
+            } catch (e: Exception) {
+                FailureLog.logError("UPI_COMPONENT_TOGGLE", e)
+            }
         }
     }
 }
