@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -29,17 +30,17 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 
@@ -48,7 +49,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 fun VoiceChatScreen(vm: VoiceChatViewModel = viewModel()) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var input by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
 
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -62,6 +62,11 @@ fun VoiceChatScreen(vm: VoiceChatViewModel = viewModel()) {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (granted) vm.startListening() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
     }
+
+    // v0.3.0 gap: the mic and speech kept going in the background. Stop both when the app is no longer in
+    // the foreground and when this tab is left.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.stopMicAndSpeech() }
+    DisposableEffect(Unit) { onDispose { vm.stopMicAndSpeech() } }
 
     LaunchedEffect(ui.lines.size) {
         if (ui.lines.isNotEmpty()) listState.animateScrollToItem(ui.lines.lastIndex)
@@ -88,6 +93,8 @@ fun VoiceChatScreen(vm: VoiceChatViewModel = viewModel()) {
             }
             Text("Speak replies", style = MaterialTheme.typography.bodySmall)
             Switch(checked = ui.voiceReplies, onCheckedChange = { vm.setVoiceReplies(it) })
+            Text("Auto-send voice", style = MaterialTheme.typography.bodySmall)
+            Switch(checked = ui.autoSendVoice, onCheckedChange = { vm.setAutoSendVoice(it) })
         }
 
         LazyColumn(
@@ -112,15 +119,23 @@ fun VoiceChatScreen(vm: VoiceChatViewModel = viewModel()) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Button(onClick = { onMic() }) { Text(if (ui.listening) "■ Stop" else "🎤") }
+            if (ui.listening) {
+                // Explicit red pill: the mic stays open through pauses until THIS is tapped.
+                Button(
+                    onClick = { onMic() },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828), contentColor = Color.White)
+                ) { Text("■ Stop / Done") }
+            } else {
+                Button(onClick = { onMic() }) { Text("🎤") }
+            }
             OutlinedTextField(
-                value = input, onValueChange = { input = it },
-                placeholder = { Text("Message ${ui.agent.label}…") },
-                modifier = Modifier.weight(1f), maxLines = 4
+                value = ui.input, onValueChange = { vm.setInput(it) },
+                placeholder = { Text(if (ui.listening) "Listening… tap Stop when done" else "Message ${ui.agent.label}…") },
+                modifier = Modifier.weight(1f), maxLines = 6
             )
             Button(
-                onClick = { vm.send(input); input = "" },
-                enabled = input.isNotBlank() && !ui.streaming
+                onClick = { vm.sendInput() },
+                enabled = ui.input.isNotBlank() && !ui.streaming
             ) { Text("Send") }
         }
     }

@@ -85,6 +85,8 @@ fun YantraSettingsScreen(vm: YantraSettingsViewModel = viewModel()) {
             ui.backupProbe?.let { ProbeRow("Backup", it) }
         }
 
+        `in`.bynq.bondhu.voice.AgentVoicesCard()
+
         SectionCard("UPI Sync (off by default)") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

@@ -31,7 +31,7 @@ android {
         // versionCode must grow with every build, or Android refuses to update the app.
         // CI sets GITHUB_RUN_NUMBER automatically; on a laptop it is 1.
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "0.3.0"
+        versionName = "0.3.1"
         // Real phones are 64-bit ARM. Dropping the x86_64 emulator copy of the LiteRT-LM native library
         // saves ~25 MB per download.
         ndk { abiFilters += "arm64-v8a" }
