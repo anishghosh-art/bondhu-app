@@ -22,7 +22,7 @@ scan() { # $1 = description, $2 = extended regex
 
 # 2. Personal hosts: Tailscale MagicDNS names and the owner's domain.
 scan "Tailscale hostname"        '[A-Za-z0-9-]+\.ts\.net'
-scan "owner domain bynq.co.in"   'bynq\.co\.in'
+scan "owner domain"              'bynq\.co[.]in'
 # 3. Email addresses (any).
 scan "email address"             '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
 # 4. Token-looking assignments and well-known secret formats.
